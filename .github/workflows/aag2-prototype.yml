@@ -1,0 +1,38 @@
+name: AAG 2.0 disposable OCI acceptance
+on:
+  push:
+    branches: [prototype/aag2-isolation]
+    paths:
+      - 'prototype/aag2/**'
+      - '.github/workflows/aag2-prototype.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prototype/aag2-isolation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: prototype/aag2
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: prototype/aag2/go.mod, cache: false}
+      - name: Unit tests and lint
+        run: go test ./... && go vet ./...
+      - name: Verify pinned runtime artifact and prepare signed-distribution shell
+        run: |
+          sudo apt-get update -qq
+          bash scripts/fetch-assets.sh
+      - name: Build standalone fixture executable
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o aag ./cmd/aag2
+          ./aag doctor
+          ./aag install --dry-run
+          ./aag uninstall --dry-run
+          ls -lh aag
+          file aag
+      - name: Actual private namespace, OCI, mounts and cgroup revocation
+        run: sudo env AAG2_DISPOSABLE_FIXTURE=1 ./aag demo --fixture
