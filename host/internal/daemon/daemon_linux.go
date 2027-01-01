@@ -571,6 +571,25 @@ func sameGrants(a, b []hub.Grant) bool {
 	sort.Slice(b, func(i, j int) bool { return b[i].ResourceID < b[j].ResourceID })
 	return reflect.DeepEqual(a, b)
 }
+
+// A locally elapsed directory deadline invalidates the entire running OCI
+// mount namespace, but does not falsely report the owner's logical SSH session
+// revoked. A fresh SSH proof can resume if Hub continues to approve the session.
+// If no grant is known expired or the session itself expired, treat the failure
+// conservatively as a terminal local stop pending reconciliation with the Hub.
+func expiredScope(lease hub.Lease, now time.Time, removed map[string]bool) (terminal bool) {
+	if lease.ExpiresAt <= now.UnixMilli() {
+		return true
+	}
+	found := false
+	for _, g := range lease.Grants {
+		if g.ExpiresAt <= now.UnixMilli() {
+			removed[g.RequestID] = true
+			found = true
+		}
+	}
+	return !found
+}
 func (s *Server) run(ctx context.Context, c hub.Client, sess hub.Session, first hub.Lease, script string, stdin io.Reader, w *wire.Writer) (ret error) {
 	grants, e := sandbox.ResolveGrants(first.Grants, s.cfg.Directories)
 	if e != nil {
@@ -675,7 +694,8 @@ loop:
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			reason = errors.New("signed lease expired")
-			terminal = true
+			last, _, _ := l.snapshot()
+			terminal = expiredScope(last, time.Now(), removed)
 			break
 		}
 		interval := time.Duration(s.cfg.HeartbeatSeconds) * time.Second
@@ -697,7 +717,8 @@ loop:
 			break loop
 		case <-expiry.C:
 			reason = errors.New("signed lease expired")
-			terminal = true
+			last, _, _ := l.snapshot()
+			terminal = expiredScope(last, time.Now(), removed)
 			timer.Stop()
 			break loop
 		case <-timer.C:
@@ -728,7 +749,7 @@ loop:
 			_, deadline, valid = l.snapshot()
 			if !valid {
 				reason = errors.New("Hub lease expired")
-				terminal = true
+				terminal = expiredScope(current, time.Now(), removed)
 				break loop
 			}
 		}

@@ -698,6 +698,52 @@ func UninstallPlan(purge bool) (string, error) {
 	}
 	return b.String(), nil
 }
+
+// Never force userdel or kill unrelated processes. OpenSSH/PAM can retain
+// the dedicated transport session/user manager briefly after SSH disconnect.
+// Wait only for the verified AAG-owned numeric transport UID and fail without
+// removing the SSH rule/account if it is still in use.
+func waitTransportGone(uid int, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		entries, e := os.ReadDir("/proc")
+		if e != nil {
+			return e
+		}
+		active := 0
+		for _, ent := range entries {
+			if _, e := strconv.Atoi(ent.Name()); e != nil || !ent.IsDir() {
+				continue
+			}
+			b, e := os.ReadFile("/proc/" + ent.Name() + "/status")
+			if e != nil {
+				if os.IsNotExist(e) {
+					continue
+				}
+				return e
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				if !strings.HasPrefix(line, "Uid:") {
+					continue
+				}
+				for _, field := range strings.Fields(strings.TrimPrefix(line, "Uid:")) {
+					if field == strconv.Itoa(uid) {
+						active++
+						break
+					}
+				}
+				break
+			}
+		}
+		if active == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("dedicated AAG transport UID still has %d process(es); daemon stopped, SSH rule/account preserved. Retry after sessions finish", active)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
 func Uninstall(purge bool) error {
 	if e := hostcfg.Root(); e != nil {
 		return e
@@ -737,21 +783,45 @@ func Uninstall(purge bool) error {
 	if _, e = command("systemctl", "disable", "--now", hostcfg.UnitName); e != nil {
 		return e
 	}
-	// Remove only the exact installed SSH drop-in. Validate/reload before
-	// removing the account/binary. Restore the known bytes if validation fails.
-	if e = os.Remove(hostcfg.SSHFile); e != nil {
+	if e = waitTransportGone(m.UID, 25*time.Second); e != nil {
 		return e
+	}
+	// Temporarily move the exact installed drop-in outside *.conf rather
+	// than unlinking it. A failure restores its original inode and bytes so
+	// the ownership manifest remains valid for a subsequent retry.
+	backup := hostcfg.SSHFile + ".aag-uninstall"
+	if e = unix.Renameat2(unix.AT_FDCWD, hostcfg.SSHFile, unix.AT_FDCWD, backup, unix.RENAME_NOREPLACE); e != nil {
+		return e
+	}
+	restore := func(failure error) error {
+		e := unix.Renameat2(unix.AT_FDCWD, backup, unix.AT_FDCWD, hostcfg.SSHFile, unix.RENAME_NOREPLACE)
+		if e != nil {
+			return errors.Join(failure, e)
+		}
+		_, validation := command("sshd", "-t")
+		if validation != nil {
+			return errors.Join(failure, validation)
+		}
+		return errors.Join(failure, reloadSSH())
 	}
 	if _, e = command("sshd", "-t"); e != nil {
-		_ = installFile(hostcfg.SSHFile, []byte(sshContent), 0644)
-		return e
+		return restore(e)
 	}
 	if e = reloadSSH(); e != nil {
-		_ = installFile(hostcfg.SSHFile, []byte(sshContent), 0644)
-		_ = reloadSSH()
-		return e
+		return restore(e)
 	}
 	if e = removeAccount(m); e != nil {
+		return restore(e)
+	}
+	for _, v := range m.Entries {
+		if v.Path == hostcfg.SSHFile {
+			v.Path = backup
+			if e = verify(v, true); e != nil {
+				return e
+			}
+		}
+	}
+	if e = os.Remove(backup); e != nil {
 		return e
 	}
 	for i := len(m.Entries) - 1; i >= 0; i-- {

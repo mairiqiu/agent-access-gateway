@@ -17,7 +17,7 @@ cleanup(){
  if test -n "$sshd_pid"; then sudo kill "$sshd_pid" 2>/dev/null; wait "$sshd_pid" 2>/dev/null; fi
  if test -n "$hub_pid"; then kill "$hub_pid" 2>/dev/null;wait "$hub_pid" 2>/dev/null;fi
  if test "$installed" = 1;then sudo "$binary" uninstall --apply --purge-data;fi
- rm -rf -- "$tmp"
+ sudo rm -rf --one-file-system -- "$tmp"
 }
 trap cleanup EXIT
 # Setup sshd privilege separation only in the disposable runner. This is
@@ -177,6 +177,20 @@ grep -q 'directory grant changed' "$tmp/hold.err" || { cat "$tmp/hold.err";exit 
 watch_outcome "$req" removed requests
 test "$(sudo find "/sys/fs/cgroup$control" -maxdepth 1 -type d -name 'session-*' | wc -l)" = 0
 echo 'PASS exact root action one-shot, actual completed ACK, directory revoke killed all old FD holders and recorded removed'
+# A naturally expiring directory grant must drain FD holders without treating
+# the still-valid session as approved for that directory on a later connection.
+ssh_ok "aag-resume $sid -- aag request directory $dir rw 20" > "$tmp/ttl-request.out" 2> "$tmp/ttl-request.err" || { cat "$tmp/ttl-request.err";exit 1; }
+ttlreq="$(jq -r .request_id "$tmp/ttl-request.out")";test "${#ttlreq}" = 32
+owner POST "requests/$ttlreq/approve" '{}' >/dev/null
+ssh_ok "aag-resume $sid -- exec 3<$target/visible; echo TTL_HOLD; while true; do sleep 1; done" > "$tmp/ttl.out" 2> "$tmp/ttl.err" &
+tp=$!
+for _ in $(seq 1 45);do grep -q TTL_HOLD "$tmp/ttl.out" && break;sleep .2;done
+grep -q TTL_HOLD "$tmp/ttl.out"
+if wait "$tp";then echo 'FAIL expired directory FD holder continued';exit 1;fi
+watch_outcome "$ttlreq" removed requests
+test "$(sudo find "/sys/fs/cgroup$control" -maxdepth 1 -type d -name 'session-*' | wc -l)" = 0
+echo 'PASS actual directory TTL expiry drained all old FD holders'
+
 ssh_ok "aag-resume $sid -- test \"\$(cat /workspace/own)\" = OWN; test ! -e $target/visible; echo SESSION_HOLD; while true; do sleep 1; done" > "$tmp/session.out" 2> "$tmp/session.err" &
 sp2=$!
 for _ in $(seq 1 80);do grep -q SESSION_HOLD "$tmp/session.out" && break;sleep .2;done
@@ -191,6 +205,26 @@ sudo "$binary" status
 # command is refused before any guest launch.
 if timeout 15 ssh -s -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o GlobalKnownHostsFile=/dev/null -T -i "$tmp/client" -p "$port" agent@127.0.0.1 sftp >/dev/null 2>&1;then echo 'FAIL SFTP subsystem accepted';exit 1;fi
 echo 'PASS subsystem refusal'
+# Open a new owner-approved session and then take ONLY the disposable Hub
+# offline. A previously valid lease is never extended to mask the outage.
+ssh_ok 'echo HUB_HOLD; while true; do sleep 1; done' > "$tmp/outage.out" 2> "$tmp/outage.err" &
+lossp=$!
+losssid=
+for _ in $(seq 1 70);do losssid="$(owner GET sessions | jq -r '.items[]|select(.status=="pending")|.id' | head -1)";test -n "$losssid" && break;sleep .25;done
+test "${#losssid}" = 32
+owner POST "sessions/$losssid/approve" '{}' >/dev/null
+for _ in $(seq 1 80);do grep -q HUB_HOLD "$tmp/outage.out" && break;sleep .2;done
+grep -q HUB_HOLD "$tmp/outage.out"
+kill "$hub_pid"
+wait "$hub_pid" 2>/dev/null || true
+hub_pid=
+start="$(date +%s)"
+if wait "$lossp";then echo 'FAIL workload continued through controller outage';exit 1;fi
+test "$(($(date +%s)-start))" -le 35
+test "$(sudo find "/sys/fs/cgroup$control" -maxdepth 1 -type d -name 'session-*' | wc -l)" = 0
+sudo "$binary" status | jq -e '.device_status=="Hub unreachable/refused" and .pending_actual_outcomes>=1' >/dev/null
+echo 'PASS actual Hub loss terminated work within signed lease; stopped receipt remained local/unacknowledged'
+
 # Tear down only the fixture sshd and owning AAG install. No global prune.
 sudo kill "$sshd_pid" 2>/dev/null || true
 wait "$sshd_pid" 2>/dev/null || true
