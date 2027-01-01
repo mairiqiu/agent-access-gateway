@@ -262,7 +262,16 @@ async function transfer(p, c, purpose, link = null) {
     ? result?.ok === true
     : result?.code === (p === "serverchan" ? 0 : 200);
 }
-async function deliver(db, env, row, p, purpose, adminPath, target = null) {
+async function deliver(
+  db,
+  env,
+  row,
+  p,
+  purpose,
+  adminPath,
+  target = null,
+  makeLink = approvalLink,
+) {
   const state = channel(p, row, env);
   if (!state.configured || (purpose === "pending" && !state.enabled))
     return "disabled";
@@ -285,7 +294,7 @@ async function deliver(db, env, row, p, purpose, adminPath, target = null) {
     );
     const link =
       p === "bark" && row?.link_origin
-        ? approvalLink(row.link_origin, adminPath, target)
+        ? makeLink(row.link_origin, adminPath, target)
         : null;
     if (await transfer(p, value, purpose, link)) status = "accepted";
   } catch {
@@ -294,7 +303,13 @@ async function deliver(db, env, row, p, purpose, adminPath, target = null) {
   await audit(db, p, purpose + ":" + status);
   return status;
 }
-export async function notifyPending(db, env, adminPath, target) {
+export async function notifyPending(
+  db,
+  env,
+  adminPath,
+  target,
+  makeLink = approvalLink,
+) {
   const { results } = await db
     .prepare(
       "SELECT provider,sealed,legacy,enabled,rev,link_origin FROM notification_channels",
@@ -310,6 +325,7 @@ export async function notifyPending(db, env, adminPath, target) {
         "pending",
         adminPath,
         target,
+        makeLink,
       ),
     ),
   );
