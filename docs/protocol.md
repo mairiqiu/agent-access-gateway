@@ -8,7 +8,6 @@
 | /api/request | 已登记身份 | {id,signature}；Ed25519 对 UTF-8 的 message 签名，标准 Base64。完整规范见下 |
 | /api/pair/request | 新设备 | {device,proof,os,arch,code}；正确匹配码只创建待审批；返回 {id,device,state,expires}，不返回设备凭据 |
 | /api/pair/poll | 持有配对 proof 的设备 | {id,proof}；仅当前通过批准、成功领取且未停用的设备在回执窗口内返回 credential |
-| /api/enroll | 旧版手动兼容 | {device,token,credential}；设备本地生成 32 随机字节的凭据，base64url 无填充。首次必须使用有效注册码，完全相同的重试幂等，不得换凭据 |
 | /api/lookup | 设备 Bearer | {device,key}，key 为 OpenSSH Ed25519 公钥的 Base64 wire blob，返回 {allowed}；不能发申请 |
 | /api/consume | 设备 Bearer | {device,action:"root-status"}；返回 {id} 或空 204，一笔许可只能领取一次 |
 | /api/result | 设备 Bearer | {device,id,success}；只上报布尔结果，不发送命令输出 |
@@ -19,7 +18,7 @@
 - POST /auth/logout 撤销当前会话；POST /auth/logout-all 撤销全部管理员会话。需 Cookie、同源 Origin 头和 `X-AAG-CSRF` 等于当前会话 CSRF 值。所有管理 POST 同样要求三者；管理 GET 只接受有效 Cookie。服务端只存会话摘要和私有代际标签，新密码对应的标签与旧会话不符，切勿复用旧密码。
 - 登录限制：每来源 IPv4 / IPv6 /64 的 15 分钟固定窗口内最多 5 次尝试，成功则重置。并发原子占位，超限 429 加剩余秒数 Retry-After，不延长窗口、不全站锁定；仅采信 Cloudflare 边缘的 CF-Connecting-IP。失败与达到限流的告警分别每 15 分钟最多一条匿名审计，不记录原密码、原始 IP 或管理路径。
 
-GET /admin/state 返回最近请求、设备、公钥和审计；POST /admin/agent、/admin/device、/admin/enable、/admin/decision 分别负责登记、注册、停用及批准/拒绝/撤销。前端为可读实例。新增 /admin/pair-settings（设置或关闭匹配码）、/admin/pair-decision（allow/deny/revoke）、/admin/device-remove（明确永久移除停用设备）。GET /admin/state 支持 devicePage、pairPage 分页，每页100条，返回 counts、limits 和 pairing 的公开配置状态；不返回匹配码/摘要/配对 proof/设备凭据。所有写操作仍由管理会话与 CSRF 保护。
+GET /admin/state 返回最近请求、设备、公钥和审计；POST /admin/agent、/admin/enable、/admin/decision 分别负责 Agent 登记、停用及批准/拒绝/撤销。`/admin/device` 和 `/api/enroll` 已下线（404），不再签发或兑换旧注册码，已登记设备继续使用原凭据。前端为可读实例。新增 /admin/pair-settings（设置或关闭匹配码）、/admin/pair-decision（allow/deny/revoke）、/admin/device-remove（明确永久移除停用设备）。GET /admin/state 支持 devices=enrolled 仅列出已登记设备，并支持 devicePage、pairPage 分页，每页100条，返回 counts、limits 和 pairing 的公开配置状态；不返回匹配码/摘要/配对 proof/设备凭据。所有写操作仍由管理会话与 CSRF 保护。
 
 签名消息完全等于 JavaScript `JSON.stringify(["aag/1", origin, id, agent, device, action, exp])`。请求者必须独立校验 origin、设备、身份、动作和有效期，不为任意服务端文本签名。使用独立 Agent 密钥，不使用个人日常密钥。挑战为服务端 HMAC 认证的无状态随机令牌；完整性/签名使用现有 Web Crypto 和 Go 库，不实现密码算法。
 

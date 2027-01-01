@@ -21,7 +21,7 @@ sudo bash install/linux.sh install \
 **如何保护现有会话：** 安装期间专用 `agent` 账户先保持过期停用并使用 `nologin`。仅当 `sshd -t`、`sshd -T -C` 检查（IPv4、IPv6 样例）以及管理员配置对照全部通过，才 reload 标准 ssh.service，再将 `agent` 切换到可供 sshd 执行固定 helper 的 shell。**绝不请求 restart。** 这些离线检查不能代替真实的第二次管理员登录：安装后立即用另一连接实际登录管理员账号，确认正常后再关闭原会话。高级源地址/Host Match、定制 `-f/-o`、厂商策略及多 sshd 实例必须逐条单独审核；无法确认应停止，不要放宽保护去“配通”。检测到不兼容配置时脚本退出并尽量撤回本次变更。
 
 ## 登记、批准、登录
-首次登记按 CLI 文档执行 sudo /usr/local/libexec/aag register --origin https://你的域名 --device test-device；本机管理员私密输入中心已启用的可重复匹配码，并让主人核对完整指纹、批准信任。待审批时动态查询默认拒绝；完成登记后还需要单独的操作授权。不要把匹配码、设备凭据或实际域名放进源码/issue。旧 aag enroll 方法仅兼容使用。配置文件仅 `root:aag-lookup` 可读（目录 `0750`，`device.json` 为 `0640`）；低权限的 `agent` 不能读。
+首次登记按 CLI 文档执行 sudo /usr/local/libexec/aag register --origin https://你的域名 --device test-device；本机管理员私密输入中心已启用的可重复匹配码，并让主人核对完整指纹、批准信任。待审批时动态查询默认拒绝；完成登记后还需要单独的操作授权。不要把匹配码、设备凭据或实际域名放进源码/issue。新设备仅使用 register；旧的一次性注册码不再接受。配置文件仅 `root:aag-lookup` 可读（目录 `0750`，`device.json` 为 `0640`）；低权限的 `agent` 不能读。
 
 1. Agent 使用自己的密钥向 Worker **发起经签名的申请**。你的控制手机登录管理页、核对 Agent、目标设备、动作和期限并批准。普通 SSH 公钥探测**不会自动触发审批或推送**。
 2. 使用标准 SSH，指定专用账户与密钥，**正常核对主机密钥**。下面的 `test-host` 为示例 SSH 主机别名，没有指向任何真实设备。

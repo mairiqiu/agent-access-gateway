@@ -559,10 +559,8 @@ test("scheduled retention keeps trusted devices/live grants and newest bounded t
     ).run();
     await query(
       db,
-      "INSERT INTO devices(id,enroll_until,cred_hash) VALUES('trusted-old',?,?),('unclaimed-old',?,NULL)",
-      old,
+      "INSERT INTO devices(id,cred_hash) VALUES('trusted-old',?)",
       sha(rnd()),
-      old,
     ).run();
     const rootId = sha("old-child"),
       loginId = sha("old-parent"),
@@ -685,4 +683,131 @@ test("scheduled retention keeps trusted devices/live grants and newest bounded t
       ["7", "8", "9", "10", "11"],
     );
   });
+});
+
+test("retired manual device creation and outstanding legacy code cannot enroll a device; trusted identities remain", async () => {
+  await fixture(async ({ db, owner, guest, state }) => {
+    const key = rnd(),
+      old = rnd();
+    await query(
+      db,
+      "INSERT INTO devices(id,cred_hash) VALUES(?,?)",
+      "trusted-device",
+      sha(key),
+    ).run();
+    assert.equal(
+      (await owner("/admin/device", { id: "manual-new" })).status,
+      404,
+    );
+    assert.equal(
+      (
+        await guest("/api/enroll", {
+          device: "old-invite",
+          token: old,
+          credential: rnd(),
+        })
+      ).status,
+      404,
+    );
+    const view = await state("/admin/state?devices=enrolled");
+    assert.equal(view.counts.devices, 1);
+    assert.deepEqual(
+      view.devices.map((d) => d.id),
+      ["trusted-device"],
+    );
+    assert.equal(
+      (
+        await query(
+          db,
+          "SELECT cred_hash FROM devices WHERE id='trusted-device'",
+        ).first()
+      ).cred_hash,
+      sha(key),
+    );
+    assert.equal(
+      await query(db, "SELECT id FROM devices WHERE id='manual-new'").first(),
+      null,
+    );
+  });
+});
+
+test("forward migration on an existing v0.2.0 DB removes only obsolete registration data, preserves device/grant/session/pairing/audit rows", async () => {
+  const mf = emulator(rnd());
+  try {
+    const db = await mf.getD1Database("DB");
+    await migrate(db, (name) => !name.startsWith("0005"));
+    const on = sha(rnd()),
+      off = sha(rnd()),
+      event = sha(rnd());
+    await query(
+      db,
+      "INSERT INTO devices(id,enroll_hash,enroll_until,cred_hash,enabled) VALUES('live',?,9999999999,?,1),('disabled',NULL,0,?,0),('orphan',?,9999999999,NULL,1)",
+      sha(rnd()),
+      on,
+      off,
+      sha(rnd()),
+    ).run();
+    await query(
+      db,
+      "INSERT INTO agents(id,pub) VALUES('fixture','public')",
+    ).run();
+    await query(
+      db,
+      "INSERT INTO grants(id,agent,device,action,state,created,until) VALUES('permit','fixture','live','login','allowed',unixepoch(),unixepoch()+100)",
+    ).run();
+    await query(
+      db,
+      "INSERT INTO owner_sessions(token_hash,generation,created,expires) VALUES('session','fixture',unixepoch(),unixepoch()+300)",
+    ).run();
+    await query(
+      db,
+      "INSERT INTO device_pairs(id,origin,generation,instance,device,os,arch,state,created,until) VALUES('pending','https://fixture.example','g','i','waiting','linux','amd64','pending',unixepoch(),unixepoch()+900)",
+    ).run();
+    await query(
+      db,
+      "INSERT INTO events(at,kind,subject,detail) VALUES(unixepoch(),'fixture','migration',?)",
+      event,
+    ).run();
+    const kept = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          ["grants", "owner_sessions", "device_pairs", "events", "agents"].map(
+            async (table) => [
+              table,
+              (
+                await db
+                  .prepare("SELECT * FROM " + table + " ORDER BY rowid")
+                  .all()
+              ).results,
+            ],
+          ),
+        ),
+      );
+    const before = await kept();
+    await migrate(db, (name) => name.startsWith("0005"));
+    assert.deepEqual(
+      (
+        await db
+          .prepare("SELECT id, cred_hash, enabled FROM devices ORDER BY id")
+          .all()
+      ).results,
+      [
+        { id: "disabled", cred_hash: off, enabled: 0 },
+        { id: "live", cred_hash: on, enabled: 1 },
+      ],
+    );
+    assert.deepEqual(await kept(), before);
+    assert.deepEqual(
+      (await db.prepare("PRAGMA table_info(devices)").all()).results.map(
+        (x) => x.name,
+      ),
+      ["id", "cred_hash", "enabled"],
+    );
+    assert.deepEqual(
+      (await db.prepare("PRAGMA foreign_key_check").all()).results,
+      [],
+    );
+  } finally {
+    await mf.dispose();
+  }
 });

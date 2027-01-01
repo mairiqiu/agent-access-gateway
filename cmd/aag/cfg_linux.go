@@ -60,8 +60,7 @@ func checkConfigPath(path string, missing bool) error {
 	return nil
 }
 
-// Persist credential BEFORE contacting the server. A crash or network failure
-// is safely retried with the same credential. Do not replace existing files.
+// Persist the credential received after approval. Do not replace existing files.
 func writeConfig(path string, x cfg) error {
 	dir := filepath.Dir(path)
 	f, e := os.CreateTemp(dir, ".aag-credential-")

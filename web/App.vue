@@ -178,13 +178,7 @@ const agentOpen = ref(false),
   agentBusy = ref(false),
   agentError = ref("");
 const agentForm = ref({ id: "", pub: "" });
-const deviceOpen = ref(false),
-  deviceBusy = ref(false),
-  deviceError = ref("");
-const deviceName = ref("");
-// The ordinary registration flow only prepares instructions; it never creates
-// an enrollment token. The device starts the actual request with its own key.
-const registerOpen = ref(false);
+
 const pairSettingsOpen = ref(false);
 const pairCode = ref("");
 const pairCodeError = ref("");
@@ -204,10 +198,6 @@ function closePairSettings() {
   pairSettingsOpen.value = false;
   pairCode.value = "";
   pairCodeError.value = "";
-}
-function editPairSettingsFromRegister() {
-  closeRegister();
-  openPairSettings();
 }
 function planPairSettings(enabled) {
   if (enabled) {
@@ -253,53 +243,6 @@ function planPairSettings(enabled) {
   actionError.value = "";
   actionOpen.value = true;
 }
-const registerName = ref("");
-const registerCopied = ref(false);
-const registerError = ref("");
-const registerCommand = computed(() =>
-  /^[a-z][a-z0-9-]{0,47}$/.test(registerName.value)
-    ? "sudo /usr/local/libexec/aag register --origin " +
-      shellQuote(window.location.origin) +
-      " --device " +
-      registerName.value
-    : "",
-);
-function shellQuote(value) {
-  // Quote even browser-normalized origins (e.g. IPv6 addresses) for a Linux shell.
-  return "'" + value.replaceAll("'", "'\"'\"'") + "'";
-}
-function openRegister() {
-  registerName.value = "";
-  registerCopied.value = false;
-  registerError.value = "";
-  registerOpen.value = true;
-}
-function closeRegister() {
-  registerOpen.value = false;
-  registerName.value = "";
-  registerCopied.value = false;
-  registerError.value = "";
-}
-function resetRegisterCopy() {
-  registerCopied.value = false;
-  registerError.value = "";
-}
-async function copyRegister() {
-  if (!registerCommand.value || !pairing.value.enabled) return;
-  const command = registerCommand.value;
-  try {
-    await navigator.clipboard.writeText(command);
-    if (registerCommand.value === command && registerOpen.value)
-      registerCopied.value = true;
-  } catch {
-    registerError.value = "无法访问剪贴板，请选中命令手动复制。";
-  }
-}
-const enrollment = shallowRef(null);
-const enrollmentOpen = ref(false);
-const copied = ref(false);
-const copyError = ref("");
-
 function clearSession() {
   epoch++;
   refreshSeq++;
@@ -323,14 +266,9 @@ function clearSession() {
   agentForm.value = { id: "", pub: "" };
   agentError.value = "";
   agentBusy.value = false;
-  deviceOpen.value = false;
-  deviceName.value = "";
-  deviceError.value = "";
-  deviceBusy.value = false;
-  closeRegister();
+
   closePairSettings();
   clearPairDraft();
-  closeEnrollment();
 }
 function setAuth(state, message = "") {
   clearSession();
@@ -486,7 +424,7 @@ async function refresh() {
   stateBusy.value = true;
   try {
     const j = await api(
-      "/admin/state?devicePage=" +
+      "/admin/state?devices=enrolled&devicePage=" +
         devicePage.value +
         "&pairPage=" +
         pairPage.value,
@@ -551,10 +489,6 @@ function checkClock() {
     serverClock.value =
       serverSample +
       Math.max(0, Math.floor((performance.now() - browserSample) / 1000));
-  if (enrollment.value && Date.now() >= enrollment.value.expires) {
-    closeEnrollment();
-    notice.value = "注册码已过期，可重新生成。";
-  }
 }
 function onPageShow(e) {
   if (e.persisted) syncAuth();
@@ -583,9 +517,7 @@ const pairing = computed(
 const registeredDevices = computed(() =>
   devices.value.filter((d) => d.enrolled),
 );
-const legacyIncompleteDevices = computed(() =>
-  devices.value.filter((d) => !d.enrolled),
-);
+
 const pendingPairs = computed(() =>
   pairs.value.filter((p) => p.state === "pending" && live(p)),
 );
@@ -869,56 +801,6 @@ async function saveAgent() {
     if (!e.expired && rev === epoch) agentError.value = asMessage(e);
   } finally {
     if (rev === epoch) agentBusy.value = false;
-  }
-}
-function openDevice(id = "") {
-  deviceError.value = "";
-  deviceName.value = id;
-  deviceOpen.value = true;
-}
-async function saveDevice() {
-  if (deviceBusy.value) return;
-  if (!validName(deviceName.value)) {
-    deviceError.value =
-      "设备名称为 1–48 个小写字母、数字或连字符，必须以字母开头。";
-    return;
-  }
-  deviceBusy.value = true;
-  deviceError.value = "";
-  const rev = epoch;
-  try {
-    const j = await api("/admin/device", { id: deviceName.value });
-    if (rev !== epoch) return;
-    if (typeof j.token !== "string" || !j.token || !Number.isFinite(j.ttl))
-      throw new Error("注册码响应异常，请重新生成。");
-    deviceOpen.value = false;
-    openEnrollment(j.id, j.token, j.ttl);
-    notice.value = "设备注册码已生成。";
-    await refreshAfterMutation();
-  } catch (e) {
-    if (!e.expired && rev === epoch) deviceError.value = asMessage(e);
-  } finally {
-    if (rev === epoch) deviceBusy.value = false;
-  }
-}
-function openEnrollment(id, token, ttl) {
-  closeEnrollment();
-  enrollment.value = { id, token, expires: Date.now() + ttl * 1000, ttl };
-  enrollmentOpen.value = true;
-}
-function closeEnrollment() {
-  enrollmentOpen.value = false;
-  enrollment.value = null;
-  copied.value = false;
-  copyError.value = "";
-}
-async function copyEnrollment() {
-  if (!enrollment.value) return;
-  try {
-    await navigator.clipboard.writeText(enrollment.value.token);
-    copied.value = true;
-  } catch {
-    copyError.value = "无法访问剪贴板，请长按或选中注册码手动复制。";
   }
 }
 </script>
@@ -1378,19 +1260,6 @@ async function copyEnrollment() {
                   >
                 </div>
               </template>
-              <template #header-extra>
-                <NButton
-                  size="large"
-                  type="primary"
-                  :disabled="logoutBusy"
-                  data-testid="device-add"
-                  @click="openRegister"
-                >
-                  <template #icon
-                    ><component :is="() => glyph('plus')" /></template
-                  >登记设备
-                </NButton>
-              </template>
               <div class="pair-gate-card">
                 <div class="pair-gate-info">
                   <div class="record-head">
@@ -1458,7 +1327,7 @@ async function copyEnrollment() {
                 class="empty-state"
               >
                 <template #extra
-                  >点击“登记设备”查看命令；在目标设备发起后，本页会自动更新。</template
+                  >设备通过 CLI 提交申请后会显示在这里。</template
                 >
               </NEmpty>
               <div
@@ -1583,7 +1452,7 @@ async function copyEnrollment() {
                 </div></template
               >
               <p class="device-cap-note" data-testid="device-capacity">
-                设备总数：{{ deviceCount }}（包含旧版待注册记录）·
+                已登记设备总数：{{ deviceCount }}·
                 已登记设备不受待确认队列上限影响。
               </p>
               <NEmpty
@@ -1702,69 +1571,6 @@ async function copyEnrollment() {
                     <p class="record-meta">
                       申请于 {{ formatTime(pair.created) }}
                     </p>
-                  </div>
-                </div>
-              </details>
-            </NCard>
-            <NCard :bordered="false" class="section-card legacy-card">
-              <details class="pair-details" data-testid="device-legacy">
-                <summary>兼容旧设备：一次性注册码（非默认方式）</summary>
-                <p class="muted">
-                  只有旧版本客户端尚不支持 aag register 时才需要使用此方式。
-                </p>
-                <NButton
-                  secondary
-                  size="large"
-                  :disabled="logoutBusy"
-                  data-testid="device-legacy-add"
-                  @click="openDevice()"
-                  >生成旧版注册码</NButton
-                >
-                <div
-                  v-for="d in legacyIncompleteDevices"
-                  :key="d.id"
-                  class="record"
-                  :data-testid="'device-' + d.id"
-                >
-                  <div class="record-main">
-                    <div class="record-head">
-                      <strong>{{ d.id }}</strong
-                      ><NTag
-                        :type="d.enabled ? 'warning' : 'default'"
-                        size="small"
-                        :bordered="false"
-                        >{{ d.enabled ? "等待旧版注册" : "已停用" }}</NTag
-                      >
-                    </div>
-                    <p class="record-meta">旧版登记尚未完成。</p>
-                  </div>
-                  <div class="record-actions">
-                    <NButton
-                      v-if="d.enabled"
-                      secondary
-                      size="large"
-                      @click="openDevice(d.id)"
-                      data-testid="device-regenerate"
-                      >重新生成</NButton
-                    ><NButton
-                      secondary
-                      :type="d.enabled ? 'error' : 'primary'"
-                      size="large"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="device-toggle"
-                      @click="planToggle('device', d)"
-                      >{{ d.enabled ? "停用" : "启用" }}</NButton
-                    >
-                    <NButton
-                      v-if="!d.enabled"
-                      secondary
-                      type="error"
-                      size="large"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="device-remove"
-                      @click="planDeviceRemove(d)"
-                      >移除</NButton
-                    >
                   </div>
                 </div>
               </details>
@@ -1969,163 +1775,6 @@ async function copyEnrollment() {
             >
           </div>
         </NForm>
-      </NModal>
-      <NModal
-        v-model:show="registerOpen"
-        preset="card"
-        title="登记设备"
-        class="aag-modal"
-        @after-leave="closeRegister"
-      >
-        <ol class="registration-steps">
-          <li>
-            在目标 Linux 设备完成 AAG 安装，确保 /usr/local/libexec/aag
-            已安装，填写该设备名称。
-          </li>
-          <li>
-            在该设备终端由本机管理员执行下方命令，按提示私密输入匹配码（不会显示），保留终端并核对它显示的
-            SHA256 指纹。
-          </li>
-          <li>
-            返回本页，等待出现设备信任申请。核对完整指纹一致后信任，设备会自行完成登记。若等待超时，在同一设备重新运行原命令继续。
-          </li>
-        </ol>
-        <NAlert v-if="!pairing.enabled" type="warning" class="feedback">
-          <p>当前匹配码未启用，请先设置匹配码才能发起登记。</p>
-          <NButton
-            secondary
-            type="warning"
-            size="small"
-            class="pair-config-link"
-            @click="editPairSettingsFromRegister"
-            >去设置匹配码</NButton
-          >
-        </NAlert>
-        <p v-if="pairing.enabled" class="registration-hint">
-          请使用已配置的匹配码。不要把匹配码拼进命令或发到聊天。
-        </p>
-        <NForm @submit.prevent="copyRegister">
-          <NFormItem label="设备名称">
-            <NInput
-              v-model:value="registerName"
-              placeholder="my-device"
-              :input-props="{
-                'data-testid': 'device-command-name',
-                'aria-label': '设备名称',
-                autocapitalize: 'none',
-                spellcheck: false,
-              }"
-              maxlength="48"
-              @update:value="resetRegisterCopy"
-            />
-          </NFormItem>
-          <p v-if="registerName && !registerCommand" class="warn-text">
-            名称为 1–48 个小写字母、数字或连字符，必须以字母开头。
-          </p>
-          <div v-if="registerCommand" class="register-command">
-            <code data-testid="device-register-command">{{
-              registerCommand
-            }}</code>
-          </div>
-          <p v-else class="record-meta">输入有效的设备名称后生成命令。</p>
-          <p v-if="registerError" class="warn-text">{{ registerError }}</p>
-          <div class="modal-actions">
-            <NButton
-              size="large"
-              data-testid="device-command-close"
-              @click="closeRegister"
-              >返回设备列表</NButton
-            >
-            <NButton
-              size="large"
-              type="primary"
-              attr-type="submit"
-              :disabled="!registerCommand || !pairing.enabled"
-              data-testid="device-copy-command"
-              >{{ registerCopied ? "已复制" : "复制登记命令" }}</NButton
-            >
-          </div>
-        </NForm>
-      </NModal>
-      <NModal
-        v-model:show="deviceOpen"
-        preset="card"
-        title="兼容旧设备 · 生成一次性注册码"
-        class="aag-modal"
-        :mask-closable="!deviceBusy"
-        :close-on-esc="!deviceBusy"
-        :closable="!deviceBusy"
-      >
-        <p class="muted">
-          每次生成的注册码仅限此设备，10 分钟有效。重新生成会使旧码失效。
-        </p>
-        <NForm @submit.prevent="saveDevice"
-          ><NFormItem label="设备名称"
-            ><NInput
-              v-model:value="deviceName"
-              placeholder="test-device"
-              :input-props="{
-                'data-testid': 'device-id',
-                'aria-label': '设备名称',
-                autocapitalize: 'none',
-              }"
-              :disabled="deviceBusy" /></NFormItem
-          ><NAlert v-if="deviceError" type="error" class="feedback">{{
-            deviceError
-          }}</NAlert>
-          <div class="modal-actions">
-            <NButton
-              size="large"
-              :disabled="deviceBusy"
-              @click="deviceOpen = false"
-              >取消</NButton
-            ><NButton
-              type="primary"
-              attr-type="submit"
-              size="large"
-              :loading="deviceBusy"
-              data-testid="device-save"
-              >生成注册码</NButton
-            >
-          </div></NForm
-        >
-      </NModal>
-      <NModal
-        v-model:show="enrollmentOpen"
-        preset="card"
-        title="设备一次性注册码"
-        class="aag-modal"
-        :mask-closable="false"
-        @after-leave="closeEnrollment"
-      >
-        <template v-if="enrollment"
-          ><p>
-            设备：<strong>{{ enrollment.id }}</strong>
-          </p>
-          <NAlert type="warning" class="feedback"
-            >有效期
-            {{ Math.floor(enrollment.ttl / 60) }}
-            分钟，仅在待登记设备的命令行使用。请勿发布或发送到聊天。关闭窗口后不再显示。</NAlert
-          >
-          <code class="enrollment-code" data-testid="enrollment-code">{{
-            enrollment.token
-          }}</code>
-          <p v-if="copyError" class="warn-text">{{ copyError }}</p>
-          <div class="modal-actions">
-            <NButton
-              size="large"
-              @click="closeEnrollment"
-              data-testid="enrollment-close"
-              >关闭</NButton
-            ><NButton
-              type="primary"
-              size="large"
-              data-testid="enrollment-copy"
-              @click="copyEnrollment"
-              >{{ copied ? "已复制" : "复制注册码" }}</NButton
-            >
-          </div>
-        </template>
       </NModal>
     </div>
   </NConfigProvider>

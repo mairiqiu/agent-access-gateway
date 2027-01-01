@@ -471,6 +471,8 @@ for (const consolePath of previewRequested
           for (const p of ["telegram", "pushplus", "serverchan", "bark"])
             await id(page, "notify-select-" + p).click();
           const saved = secret();
+          await visible(id(page, "bark-server"));
+          await id(page, "bark-server").fill("https://bark.owner-fixture.dev");
           await id(page, "notify-key").fill(saved);
           await id(page, "notify-enabled").click();
           assert.equal(
@@ -493,7 +495,7 @@ for (const consolePath of previewRequested
             200,
           );
           assert.equal(notificationCalls.length, 1);
-          assert.equal(notificationCalls[0].host, "api.day.app");
+          assert.equal(notificationCalls[0].host, "bark.owner-fixture.dev");
           assert.equal(JSON.parse(notificationCalls[0].body).device_key, saved);
         }
         // Register an ephemeral OpenSSH identity from this fixture only.
@@ -520,6 +522,8 @@ for (const consolePath of previewRequested
         assert(
           (await id(page, "pairing-status").innerText()).includes("未启用"),
         );
+        assert.equal(await id(page, "device-legacy").count(), 0);
+        assert.equal(await page.getByText(/兼容旧设备/).count(), 0);
         const joinCode = secret();
         await id(page, "pair-settings").click();
         await id(page, "pair-code").fill(joinCode);
@@ -551,16 +555,14 @@ for (const consolePath of previewRequested
           false,
         );
         async function addDevice(name, allow = true) {
-          await id(page, "device-add").click();
-          await id(page, "device-command-name").fill(name);
-          const command = await id(page, "device-register-command").innerText();
-          assert(
-            command.includes("register") &&
-              command.includes(name) &&
-              command.includes(origin),
-          );
-          assert(!command.includes(joinCode));
-          await id(page, "device-command-close").click();
+          for (const control of [
+            "device-cli-help",
+            "device-command-name",
+            "device-register-command",
+            "device-copy-command",
+          ]) {
+            assert.equal(await id(page, control).count(), 0);
+          }
           const env = { AAG_FIXTURE_CONFIG: path.join(dir, name + ".json") };
           const args = [
             "register",
@@ -809,6 +811,13 @@ for (const consolePath of previewRequested
         if (!previewOrigin) {
           await nav(page, "notifications", true);
           await visible(id(page, "notify-select-bark"));
+          await visible(id(page, "bark-server"));
+          assert.equal(await id(page, "bark-server").inputValue(), "");
+          await id(page, "bark-official").click();
+          await hidden(id(page, "bark-server"));
+          assert(await id(page, "notify-test").isDisabled());
+          await id(page, "bark-custom").click();
+          await visible(id(page, "bark-server"));
           assert(
             await page.evaluate(
               () => document.documentElement.scrollWidth <= innerWidth + 1,

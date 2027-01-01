@@ -23,7 +23,7 @@ function run(prog, args, env = {}, input = "") {
     p.on("close", (code) => res({ code, out, err }));
   });
 }
-test("real Go CLI ↔ Worker ↔ D1 round trip: enroll, sign, reject, allow, revoke", async () => {
+test("real Go CLI ↔ Worker ↔ D1 round trip: device-initiated register, sign, reject, allow, revoke", async () => {
   assert(cli, "set AAG_E2E_BIN to a locally built fixture executable");
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aag-cli-test-"));
   const env = { AAG_FIXTURE_CONFIG: path.join(dir, "device.json") },
@@ -60,16 +60,28 @@ test("real Go CLI ↔ Worker ↔ D1 round trip: enroll, sign, reject, allow, rev
     const pub = await fs.readFile(id + ".pub", "utf8"),
       key = pub.split(" ")[1];
     await admin("agent", { id: "alice", pub });
-    const { token } = await admin("device", { id: "demo" });
-    const enroll = () =>
-      run(
-        cli,
-        ["enroll", "--origin", origin, "--device", "demo"],
-        env,
-        token + "\n",
-      );
-    assert.equal((await enroll()).code, 0);
-    assert.equal((await enroll()).code, 0);
+    const code = randomBytes(24).toString("hex");
+    await admin("pair-settings", { enabled: true, code });
+    const args = [
+      "register",
+      "--origin",
+      origin,
+      "--device",
+      "demo",
+      "--wait=0",
+      "--code-stdin",
+    ];
+    const pending = await run(cli, args, env, code + "\n");
+    assert.equal(pending.code, 0, pending.err);
+    const pair = /fingerprint: SHA256:([a-f0-9]{64})/.exec(pending.out)?.[1];
+    assert(pair);
+    await assert.rejects(fs.readFile(env.AAG_FIXTURE_CONFIG), {
+      code: "ENOENT",
+    });
+    await admin("pair-decision", { id: pair, decision: "allow" });
+    const registered = await run(cli, args, env);
+    assert.equal(registered.code, 0, registered.err);
+    assert(registered.out.includes("device registered: demo"));
     const lookup = () => run(cli, ["lookup", "agent", "ssh-ed25519", key], env);
     assert.notEqual((await lookup()).code, 0);
     const ans = await run(

@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, generateKeyPairSync, sign } from "node:crypto";
-import { emulator, migrate, loginOwner, browser } from "./fixture.mjs";
+import {
+  emulator,
+  migrate,
+  loginOwner,
+  browser,
+  seedTrustedFixture,
+} from "./fixture.mjs";
 const O = "https://unit.example",
   P = "/fixture-private-notifications",
   path = "/admin/notifications";
@@ -39,7 +45,7 @@ async function fixture(legacy, callback) {
     throw e;
   }
 }
-async function setupActor(owner, guest, suffix = "") {
+async function setupActor(db, owner, guest, suffix = "") {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
   const wire = Buffer.concat([
@@ -56,13 +62,7 @@ async function setupActor(owner, guest, suffix = "") {
     201,
   );
   const device = "fixture-nas" + suffix;
-  const token = (await (await owner("/admin/device", { id: device })).json())
-    .token;
-  const credential = randomBytes(32).toString("base64url");
-  assert.equal(
-    (await guest("/api/enroll", { device, token, credential })).status,
-    200,
-  );
+  const { credential } = await seedTrustedFixture(db, device);
   const challenge = await (
     await guest("/api/challenge", {
       agent: "fixture-agent" + suffix,
@@ -73,7 +73,6 @@ async function setupActor(owner, guest, suffix = "") {
   return {
     wire,
     credential,
-    token,
     payload: {
       id: challenge.id,
       signature: sign(
@@ -169,7 +168,7 @@ test("four write-only channels, owner+origin+CSRF, same-origin transport indepen
       save("bark", 1, "save", { enabled: true }),
     ]);
     assert.deepEqual(staleRace.map((r) => r.status).sort(), [200, 409]);
-    const a = await setupActor(owner, guest);
+    const a = await setupActor(db, owner, guest);
     const bad = {
       ...a.payload,
       signature: Buffer.alloc(64).toString("base64"),
@@ -204,7 +203,6 @@ test("four write-only channels, owner+origin+CSRF, same-origin transport indepen
         O,
         "fixture-nas",
         "fixture-agent",
-        a.token,
         a.wire,
         a.credential,
         a.payload.signature,
@@ -286,6 +284,7 @@ test("legacy Bark is one configurable channel; disabling or clearing it never si
       configured: true,
       enabled: true,
       source: "worker",
+      barkMode: "official",
       rev: 0,
     });
     assert.deepEqual(await (await mutate(0, "test")).json(), {
@@ -319,7 +318,7 @@ test("distinct pending requests in the cooldown still appear to the owner; disab
     return json({ code: 200 });
   });
   try {
-    const start = await setupActor(owner, guest, "-off");
+    const start = await setupActor(db, owner, guest, "-off");
     assert.equal((await guest("/api/request", start.payload)).status, 201);
     const save = (rev, enabled, params = {}) =>
       owner(path, {
@@ -330,8 +329,8 @@ test("distinct pending requests in the cooldown still appear to the owner; disab
         ...params,
       });
     await save(0, true, { credentials: { key: random() } });
-    const one = await setupActor(owner, guest, "-one");
-    const two = await setupActor(owner, guest, "-two");
+    const one = await setupActor(db, owner, guest, "-one");
+    const two = await setupActor(db, owner, guest, "-two");
     await Promise.all(
       [one, two].map(async (act) =>
         assert.equal((await guest("/api/request", act.payload)).status, 201),
@@ -357,13 +356,13 @@ test("distinct pending requests in the cooldown still appear to the owner; disab
     );
     await save(1, false);
     await db.prepare("UPDATE notification_throttles SET last_at=0").run();
-    const three = await setupActor(owner, guest, "-three");
+    const three = await setupActor(db, owner, guest, "-three");
     assert.equal((await guest("/api/request", three.payload)).status, 201);
     // Reload after another legitimate grant. Suppressed notifications do not change grant state.
     const state = await (await owner("/admin/state")).json();
     assert.equal(state.requests.filter((x) => x.state === "pending").length, 4);
     await save(2, true);
-    const four = await setupActor(owner, guest, "-four");
+    const four = await setupActor(db, owner, guest, "-four");
     assert.equal((await guest("/api/request", four.payload)).status, 201);
     await wait(
       async () =>
@@ -452,6 +451,134 @@ test("only a newly admitted matching-code device proposal can trigger one generi
       (await db.prepare("SELECT count(*) AS n FROM devices").first()).n,
       0,
     );
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("self-hosted Bark: the owner chooses the destination; test and pending send only there, never redirect, leak or fall back", async () => {
+  const hits = [],
+    key = random(),
+    base = "https://bark.owner-fixture.dev:8443/prefix";
+  let mode = "ok";
+  const { mf, db, owner, guest } = await fixture(null, async (req) => {
+    hits.push({
+      url: req.url,
+      payload: await req.json(),
+      redirect: req.redirect,
+    });
+    if (mode === "redirect")
+      return new Response(null, {
+        status: 303,
+        headers: { Location: "https://api.day.app/push" },
+      });
+    return mode === "ok"
+      ? json({ code: 200 })
+      : json({ code: 500, detail: key });
+  });
+  const settings = async () =>
+    (await (await owner(path)).json()).channels.find(
+      (c) => c.provider === "bark",
+    );
+  const change = (rev, op, extra = {}) =>
+    owner(path, { provider: "bark", rev, op, ...extra });
+  const save = (rev, server, extra = {}) =>
+    change(rev, "save", {
+      enabled: true,
+      barkMode: "custom",
+      credentials: { key, server },
+      ...extra,
+    });
+  const clearLimit = () =>
+    db.prepare("UPDATE notification_throttles SET last_at=0").run();
+  try {
+    assert.equal((await settings()).barkMode, "custom");
+    for (const server of [
+      null,
+      "",
+      "http://bark.owner.dev",
+      "https://api.day.app",
+      "https://localhost",
+      "https://x.local",
+      "https://metadata.google.internal",
+      "https://metadata.goog",
+      "https://bark.home.arpa",
+      "https://127.0.0.1",
+      "https://127.1",
+      "https://2130706433",
+      "https://0x7f000001",
+      "https://[::1]",
+      "https://10.0.0.1",
+      "https://169.254.169.254",
+      "https://a@bark.owner.dev",
+      "https://bark.owner.dev?token=hidden",
+      "https://bark.owner.dev/#frag",
+      "https://bark.owner.dev/push",
+      "https://bark.owner.dev/" + key,
+      "https://bark.owner.dev/a/../b",
+      "https://bark.owner.dev:22",
+    ])
+      assert.equal((await save(0, server)).status, 400);
+    assert.equal((await settings()).configured, false);
+    const r = await save(0, base + "/");
+    assert.equal(r.status, 200);
+    const meta = JSON.stringify(await r.json());
+    for (const s of [key, base]) assert(!meta.includes(s));
+    assert.equal((await settings()).barkMode, "custom");
+    assert.equal(hits.length, 0);
+    assert.equal(
+      (
+        await change(1, "save", {
+          enabled: true,
+          credentials: { key: random() },
+        })
+      ).status,
+      400,
+      "old client cannot silently switch to official",
+    );
+    assert.equal((await change(1, "save", { enabled: true })).status, 200);
+    assert.deepEqual(await (await change(2, "test")).json(), {
+      status: "accepted",
+    });
+    const a = await setupActor(db, owner, guest, "-custom");
+    assert.equal((await guest("/api/request", a.payload)).status, 201);
+    await wait(() => hits.length === 2);
+    for (const modeValue of ["redirect", "failure"]) {
+      mode = modeValue;
+      await clearLimit();
+      assert.deepEqual(await (await change(2, "test")).json(), {
+        status: "failed",
+      });
+    }
+    assert.equal(hits.length, 4);
+    assert(
+      hits.every(
+        (h) => h.url === base + "/push" && h.payload.device_key === key,
+      ),
+    );
+    assert(!hits.some((h) => h.url.includes(key)));
+    const logs = JSON.stringify(
+      (await db.prepare("SELECT * FROM events").all()).results,
+    );
+    const raw = (
+      await db
+        .prepare(
+          "SELECT sealed FROM notification_channels WHERE provider='bark'",
+        )
+        .first()
+    ).sealed;
+    for (const s of [key, base]) assert(!logs.includes(s) && !raw.includes(s));
+    assert.equal(
+      (
+        await change(2, "save", {
+          enabled: true,
+          barkMode: "official",
+          credentials: { key: random() },
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await settings()).barkMode, "official");
   } finally {
     await mf.dispose();
   }
