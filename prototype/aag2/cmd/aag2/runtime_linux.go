@@ -109,6 +109,13 @@ func baseRootfs(p string) error {
 	if e = put(filepath.Join(p, "bin", "busybox"), bb, 0755); e != nil {
 		return e
 	}
+	probe, e := runtimeassets.FDProbe()
+	if e != nil {
+		return fmt.Errorf("embedded FD probe missing: %w", e)
+	}
+	if e = put(filepath.Join(p, "bin", "fdcheck"), probe, 0755); e != nil {
+		return e
+	}
 	for _, n := range []string{"sh", "cat", "ls", "touch", "mkdir", "sleep", "id", "readlink", "ip", "wc", "head", "grep", "stat", "env", "true", "false", "test", "printf", "ln", "rm", "mount"} {
 		if e = os.Symlink("busybox", filepath.Join(p, "bin", n)); e != nil {
 			return e

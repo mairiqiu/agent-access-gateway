@@ -80,7 +80,7 @@ func entry(args []string) error {
 		if e = json.Unmarshal(b, &c); e != nil {
 			return e
 		}
-		if c.Fixture != fixture || filepath.Dir(configPath) != filepath.Join(fixture, "session-"+c.Lease.ID) || len(c.Args) < 1 || c.Args[0] != "/bin/sh" {
+		if c.Fixture != fixture || filepath.Dir(configPath) != filepath.Join(fixture, "session-"+c.Lease.ID) || len(c.Args) < 1 || (c.Args[0] != "/bin/sh" && (len(c.Args) != 1 || c.Args[0] != "/bin/fdcheck")) {
 			return errors.New("invalid exact fixture session")
 		}
 		check, e := checker(c)
@@ -248,11 +248,14 @@ func emergencyCheck(id string) error {
 	return fmt.Errorf("helper left an owned cgroup behind; killed and empty, needs explicit fixture cleanup")
 }
 func runCase(fixture string, controller *fixtureController, label string, l core.Lease, script string, expect string, trigger func()) error {
+	return runCaseArgs(fixture, controller, label, l, []string{"/bin/sh", "-ceu", script}, expect, trigger)
+}
+func runCaseArgs(fixture string, controller *fixtureController, label string, l core.Lease, args []string, expect string, trigger func()) error {
 	s := filepath.Join(fixture, "session-"+l.ID)
 	if e := mkdirTraverse(s); e != nil {
 		return e
 	}
-	c := sessionConfig{fixture, l, controller.server.URL, controller.pub, controller.ca, []string{"/bin/sh", "-ceu", script}}
+	c := sessionConfig{fixture, l, controller.server.URL, controller.pub, controller.ca, args}
 	cfg := filepath.Join(s, "session.json")
 	if e := putJSON(cfg, c); e != nil {
 		return e
@@ -444,10 +447,16 @@ test ! -e /root/.ssh
 test ! -e /var/run/docker.sock
 test -z "$(ip route)"
 if touch /bin/unexpected 2>/dev/null; then exit 11; fi
-for fd in /proc/$$/fd/*; do case "${fd##*/}" in 0|1|2) ;; *) echo "unexpected FD ${fd##*/}"; exit 12;; esac; done
 echo private > /workspace/own
-echo "uid=1000; no directory grant, no host socket, no route, no inherited descriptor"`, filepath.Join(f, "host-only", "secret"))
+echo "uid=1000; no directory grant, no host socket, no route"`, filepath.Join(f, "host-only", "secret"))
 	if e = test("no directory grant / isolated root and workspace", "alpha", "", core.NoDirectory, true, proof, "", nil); e != nil {
+		return e
+	}
+	fdLease, e := controller.lease("alpha", "", core.NoDirectory, 45*time.Second, true)
+	if e != nil {
+		return e
+	}
+	if e = runCaseArgs(f, controller, "direct OCI initial process FD check", fdLease, []string{"/bin/fdcheck"}, "", nil); e != nil {
 		return e
 	}
 	if e = test("different agent workspace", "beta", "", core.NoDirectory, true, "test ! -e /workspace/own; echo beta-only > /workspace/other; test -z \"$(ip route)\"", "", nil); e != nil {

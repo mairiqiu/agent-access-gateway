@@ -13,3 +13,4 @@
 /.cache-mod/
 /.gopath/
 /assets/gpg-fixture2/
+/runtimeassets/generated/fdcheck

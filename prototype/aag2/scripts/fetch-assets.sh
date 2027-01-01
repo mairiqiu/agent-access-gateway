@@ -41,6 +41,8 @@ runtimeassets/generated/crun-amd64 --version
  install -m 0755 "$bin" "$OLDPWD/runtimeassets/generated/busybox"
  if [[ -f bb/usr/share/doc/busybox-static/copyright ]]; then cp bb/usr/share/doc/busybox-static/copyright "$OLDPWD/assets/busybox-copyright"; fi
 )
+cc -static -Os -s -Wall -Wextra -Werror -o runtimeassets/generated/fdcheck scripts/fdcheck.c
+file runtimeassets/generated/fdcheck | grep -q 'statically linked'
 printf '%s\n' "crun upstream tag 1.32; pinned release digest; verified primary signing fingerprint C2428CD75720FACDCF76B6EA17DE5ECB75A1100E" > assets/build-manifest.txt
-sha256sum runtimeassets/generated/crun-amd64 runtimeassets/generated/busybox >> assets/build-manifest.txt
+sha256sum runtimeassets/generated/crun-amd64 runtimeassets/generated/busybox runtimeassets/generated/fdcheck >> assets/build-manifest.txt
 cat assets/build-manifest.txt

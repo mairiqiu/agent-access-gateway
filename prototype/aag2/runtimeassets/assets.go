@@ -24,3 +24,5 @@ func Crun() ([]byte, error) {
 	return b, nil
 }
 func Busybox() ([]byte, error) { return FS.ReadFile("generated/busybox") }
+
+func FDProbe() ([]byte, error) { return FS.ReadFile("generated/fdcheck") }
