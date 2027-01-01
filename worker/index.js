@@ -14,6 +14,7 @@ import {
   changeNotification,
   notifyPending,
 } from "./notifications.mjs";
+import { publicGame } from "./game.mjs";
 import { home, ui, css } from "./ui.mjs";
 import {
   authRoute,
@@ -61,8 +62,6 @@ const security = {
 // A public listener deliberately reveals no project or authentication metadata.
 // The management location is a convenience/privacy setting, never a credential.
 const DEFAULT_ADMIN_PATH = "/console";
-const publicHome =
-  '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Welcome</title></head><body><h1>Welcome</h1></body></html>';
 const reservedAdminPaths = new Set(["/api", "/auth", "/admin", "/ui"]);
 const devicePaths = new Set([
   "/api/pair/request",
@@ -256,8 +255,8 @@ async function route(req, env, ctx) {
     fail(403, "HTTPS required");
   if (req.headers.has("Origin") && req.headers.get("Origin") !== origin)
     fail(403, "cross-origin request");
-  if ((m === "GET" || m === "HEAD") && requestPath === "/")
-    return str(m === "HEAD" ? null : publicHome, "text/html; charset=utf-8");
+  const game = publicGame(requestPath, m);
+  if (game) return game;
   if (m === "GET" && (localPath === "" || localPath === "/")) {
     // css-render may create dynamic style elements only with this document's
     // fresh style nonce. No unsafe-inline or unsafe-eval, including scripts.

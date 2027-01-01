@@ -1,3 +1,4 @@
+import "./build-game.mjs";
 import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { readFile, writeFile } from "node:fs/promises";

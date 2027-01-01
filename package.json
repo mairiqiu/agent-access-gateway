@@ -7,11 +7,11 @@
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local",
     "db:local": "wrangler d1 migrations apply DB --local",
-    "format:check": "prettier --check worker/index.js worker/auth.mjs worker/notifications.mjs worker/pairing.mjs worker/limits.mjs worker/retention.mjs worker/ui.mjs scripts/*.mjs test/*.mjs web/*.vue web/*.js web/*.css web/*.html web/vendor/soybean-layout/GatewayShell.vue web/vendor/soybean-layout/MenuToggler.vue web/vendor/soybean-layout/generate-utilities.mjs web/vendor/soybean-layout/shell.css web/vendor/soybean-theme/*.vue web/vendor/soybean-theme/*.js web/vendor/soybean-theme/*.css web/vendor/soybean-theme/components/*.vue",
+    "format:check": "prettier --check worker/index.js worker/auth.mjs worker/notifications.mjs worker/pairing.mjs worker/limits.mjs worker/retention.mjs worker/ui.mjs worker/game.mjs scripts/*.mjs test/*.mjs web/*.vue web/*.js web/*.css web/*.html web/vendor/soybean-layout/GatewayShell.vue web/vendor/soybean-layout/MenuToggler.vue web/vendor/soybean-layout/generate-utilities.mjs web/vendor/soybean-layout/shell.css web/vendor/soybean-theme/*.vue web/vendor/soybean-theme/*.js web/vendor/soybean-theme/*.css web/vendor/soybean-theme/components/*.vue",
     "build:ui": "node scripts/build-ui.mjs",
     "pretest": "npm run build:ui",
     "predev": "npm run build:ui",
-    "test:browser": "node --test test/browser-ui.e2e.mjs"
+    "test:browser": "node --test test/browser-ui.e2e.mjs test/public-game.e2e.mjs"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "6.1.1",

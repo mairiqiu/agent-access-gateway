@@ -15,6 +15,7 @@ wrangler.deploy.json
 # Generated, self-hosted Vue/Naive UI build artifacts
 /.ui-build/
 /worker/ui.generated.mjs
+/worker/game.generated.mjs
 /test-results/
 
 /.preview-wrangler-*.json

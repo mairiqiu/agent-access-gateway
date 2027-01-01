@@ -8,8 +8,9 @@
 
 ## 使用和边界
 
-- 登录仍只输入你在 Cloudflare Worker 面板设置的 `ADMIN_PASSWORD`。未配置时锁定，不提供注册或修改密码。公开根路径仅显示 Welcome，管理 UI 默认 /console；可在 Worker 面板设置私有 ADMIN_PATH，不能以此替代密码。旧管理地址不重定向。
+- 登录仍只输入你在 Cloudflare Worker 面板设置的 `ADMIN_PASSWORD`。未配置时锁定，不提供注册或修改密码。公开根路径仅展示隔离的 Neon Swarm 静态小游戏，管理 UI 默认 /console；可在 Worker 面板设置私有 ADMIN_PATH，不能以此替代密码。旧管理地址不重定向。
 - 仅在 LocalStorage 中保存限定的外观偏好，不把管理员 Cookie 或 CSRF 写进 LocalStorage/SessionStorage；继续使用服务端会话与同源请求。设备信任页匹配码不回显、不存浏览器，不拼入 CLI 命令；待审批身份展示公开指纹，需核对后确认。已批准等待领取与已登记设备独立展示。旧一次性注册码仅明确兼容入口短时展示。
+- 公开游戏与管理页互相隔离：根页面不运行 JS；游戏 iframe 与子文档 CSP 只允许固定哈希的本地游戏脚本，禁止同源权限、网络、表单、存储与外域资源；直接打开游戏子路径也受同一沙箱限制。不显示管理路径或登录数据。两条静态路径不读取 D1。
 - 新界面沿用现有 Worker/D1 接口、设备 CLI 签名申请及 OpenSSH 端策略。预览中的设备、用户、审批均使用测试夹具数据，不会进入生产。
 - **权限不因换界面而扩大。** 当前仍只提供已批准的固定 SSH 状态查询；另行批准的 root-status 仍是本机执行器固定 `/usr/bin/id -u` 示范。没有任意远程 shell、无密码 sudo、ADB 或 Cloud Phone 的全部操作授权。
 
@@ -38,4 +39,4 @@ AAG_E2E_BIN="$PWD/bin/aag-fixture" npm run test:browser
 
 ## 隔离云端验收（可选）
 
-独立工作流只在 `feature/ui-preview` 分支一次单文件请求 `.preview/request.json`（`{"purpose":"isolated-ui-acceptance"}`）时启用。先通过本地测试，随后使用已配置的 Cloudflare 账户部署凭据创建 `agent-access-gateway-preview-<run>-<attempt>` 的独立 Worker 和 D1，检查真实绑定，使用 runner 私有随机密码做 HTTPS Chromium 验收。整个流程没有生产 D1 ID、生产登录密码、主线部署或公开发布；测试结束核实删除仅本次创建的预览资源。失败时 always 清理步骤重试，不会自动推广到生产。仅在所有者明确批准这次独立预览部署后才提交请求。
+独立工作流只在 `feature/ui-preview` 分支一次单文件请求 `.preview/request.json`（`{"purpose":"isolated-ui-acceptance"}`）时启用。先通过本地测试，随后使用已配置的 Cloudflare 账户部署凭据创建 `agent-access-gateway-preview-<run>-<attempt>` 的独立 Worker 和 D1，检查真实绑定，使用 runner 私有随机密码做 HTTPS Chromium 验收。整个流程没有生产 D1 ID、生产登录密码、主线部署或公开发布；实际 HTTPS Chromium 也会使用触屏和桌面尺寸测试公开游戏、攻击、连击、掉落、波次、暂停及不透明来源权限边界。测试结束核实删除仅本次创建的预览资源。失败时 always 清理步骤重试，不会自动推广到生产。仅在所有者明确批准这次独立预览部署后才提交请求。

@@ -18,6 +18,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { emulator, migrate } from "./fixture.mjs";
+import { checkedPreviewOrigin } from "./preview-origin.mjs";
 
 const binary = process.env.AAG_E2E_BIN;
 const browserBinary = process.env.AAG_BROWSER;
@@ -30,30 +31,6 @@ const previewRequested =
 const screenshotDir = previewRequested
   ? undefined
   : process.env.AAG_SCREENSHOTS;
-function checkedPreviewOrigin(raw) {
-  if (
-    typeof raw !== "string" ||
-    !/^https:\/\/agent-access-gateway-preview-[0-9]+-[0-9]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(
-      raw,
-    )
-  ) {
-    throw Error(
-      "preview requires an exact dedicated HTTPS Workers preview origin",
-    );
-  }
-  const url = new URL(raw);
-  if (
-    url.origin !== raw.replace(/\/$/, "") ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw Error("invalid preview origin");
-  return url.origin;
-}
 async function readPreviewPassword(file) {
   if (
     !file ||
@@ -293,10 +270,10 @@ for (const consolePath of previewRequested
           waitUntil: "networkidle",
         });
         assert.equal(landing.status(), 200);
-        assert.equal(await page.title(), "Welcome");
+        assert.equal(await page.title(), "Neon Swarm");
         assert.equal(
-          (await page.locator("body").innerText()).trim(),
-          "Welcome",
+          await page.locator('iframe[sandbox="allow-scripts"]').count(),
+          1,
         );
         assert.equal(await page.locator("a,script,form").count(), 0);
         for (const old of [
@@ -346,6 +323,39 @@ for (const consolePath of previewRequested
           ),
           false,
         );
+        // Even with an actual HttpOnly owner cookie in this isolated
+        // browser, the public game cannot read it, persisted UI preferences,
+        // the top-level document or any authenticated management state.
+        await page.goto(origin + "/", { waitUntil: "networkidle" });
+        const arcade = page
+          .frames()
+          .find((f) => f.url().endsWith("/.arcade/neon"));
+        assert(arcade, "public game frame");
+        await arcade
+          .locator("#play-btn")
+          .waitFor({ state: "visible", timeout });
+        assert.deepEqual(
+          await arcade.evaluate(() => {
+            const denied = (fn) => {
+              try {
+                fn();
+                return false;
+              } catch (e) {
+                return e.name === "SecurityError";
+              }
+            };
+            return {
+              origin: self.origin,
+              cookie: denied(() => document.cookie),
+              storage: denied(() => localStorage.length),
+              parent: denied(() => parent.document.title),
+            };
+          }),
+          { origin: "null", cookie: true, storage: true, parent: true },
+        );
+        await page.goto(origin + consolePath, { waitUntil: "networkidle" });
+        await visible(id(page, "nav-approvals"));
+        await hidden(id(page, "login-password"));
         // Authentic Soybean theme controls must work with the real nonce policy.
         // Persist cosmetic settings only, then exercise OS dark/light changes.
         await id(page, "desktop-sider-toggle").click();

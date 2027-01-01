@@ -22,7 +22,7 @@ sequenceDiagram
 ### 第一次试用
 
 1. **在云端建控制面。** [Workers / D1 / GitHub 设置](docs/cloudflare.md)。无需运行一台中转服务器。
-2. **在手机浏览器打开管理页（默认 https://你的域名/console）。** 公开首页只显示 Welcome，不链接管理页。可在 Worker 面板添加 ADMIN_PATH Secret 自定义管理地址，详见 [部署设置](docs/cloudflare.md)。 先在自己的 Cloudflare Worker Settings → Variables and Secrets 中设置 Secret `ADMIN_PASSWORD`（自己的登录密码，至少 16 字符），网页用该密码直接登录。不注册、不设用户名，不经过 GitHub。在「设备信任」页设置自己的可重复匹配码（至少16字符），它只允许新设备提交待审批申请，不是管理员密码，也不会直接放行设备。登记 Agent 的 **Ed25519 公钥**；不要上传私钥。
+2. **在手机浏览器打开管理页（默认 https://你的域名/console）。** 公开首页是隔离的 Neon Swarm 静态小游戏，不链接管理页。可在 Worker 面板添加 ADMIN_PATH Secret 自定义管理地址，详见 [部署设置](docs/cloudflare.md)。 先在自己的 Cloudflare Worker Settings → Variables and Secrets 中设置 Secret `ADMIN_PASSWORD`（自己的登录密码，至少 16 字符），网页用该密码直接登录。不注册、不设用户名，不经过 GitHub。在「设备信任」页设置自己的可重复匹配码（至少16字符），它只允许新设备提交待审批申请，不是管理员密码，也不会直接放行设备。登记 Agent 的 **Ed25519 公钥**；不要上传私钥。
 3. **在一台干净的 Linux 测试机安装。** 先运行 Linux 二进制的 `aag install`（默认仅显示计划）。查看 [Linux 安装、有效配置检查和卸载](docs/linux.md)。保留原管理员 SSH 会话；首先看安装计划。安装后执行 sudo /usr/local/libexec/aag register --origin https://你的域名 --device test-vps，按隐藏提示输入匹配码，不要拼在命令里。终端显示 SHA256 指纹，手机管理页看到同一条待审批记录，核对完整指纹再选择信任。CLI 自动领取设备专属凭据；设备登记信任和后面的每次操作批准是两回事。
 4. **用 CLI 申请**，在随身手机看清是谁、哪台机器、做什么后批准。不是在被控设备上点。然后通过既有网络路径执行 `ssh -o IdentitiesOnly=yes -i <专用私钥> agent@<目标主机> status`。仅仅发起普通 SSH 登录不会创建申请或触发推送。
 5. **撤销验收。** 关闭旧的 SSH 连接，从一条全新连接重试，应被拒绝。登录许可 5 分钟有效；每个新的身份认证都要在线核验，断网不接受新的登录。不要将它理解成终止已建立的连接。[威胁边界和验收](docs/security.md)
