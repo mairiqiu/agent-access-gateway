@@ -516,6 +516,12 @@ code {
   margin-bottom: 6px;
   overflow-wrap: anywhere;
 }
+.pair-code-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
 .modal-actions {
   display: flex;
   gap: 10px;

@@ -524,10 +524,50 @@ for (const consolePath of previewRequested
         );
         assert.equal(await id(page, "device-legacy").count(), 0);
         assert.equal(await page.getByText(/兼容旧设备/).count(), 0);
-        const joinCode = secret();
+        const pairWrites = () =>
+          calls.filter(([path]) => path.endsWith("/admin/pair-settings"))
+            .length;
+        const previousWrites = pairWrites();
+        // The owner can still enter their own code, and cancel confirmation.
         await id(page, "pair-settings").click();
-        await id(page, "pair-code").fill(joinCode);
+        await id(page, "pair-code").fill(secret());
         await id(page, "pair-save").click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(pairWrites(), previousWrites);
+        await id(page, "cancel-action").click();
+        await hidden(id(page, "confirm-action"));
+        await id(page, "pair-settings").click();
+        assert.equal(await id(page, "pair-code").inputValue(), "");
+        await id(page, "pair-generate").click();
+        const firstCode = await id(page, "pair-code").inputValue();
+        assert(/^[A-Za-z0-9_-]{24}$/.test(firstCode));
+        await id(page, "pair-generate").click();
+        const joinCode = await id(page, "pair-code").inputValue();
+        assert(/^[A-Za-z0-9_-]{24}$/.test(joinCode));
+        assert(firstCode !== joinCode);
+        assert.equal(pairWrites(), previousWrites);
+        // The isolated Chromium profile exercises the same button as the owner.
+        await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin,
+        });
+        await id(page, "pair-copy").click();
+        await visible(id(page, "pair-code-feedback"));
+        await page.waitForFunction(() =>
+          document
+            .querySelector('[data-testid="pair-code-feedback"]')
+            ?.innerText.includes("已复制"),
+        );
+        assert(
+          await page.evaluate(
+            (code) =>
+              navigator.clipboard.readText().then((value) => value === code),
+            joinCode,
+          ),
+        );
+        // Clear the fixture clipboard, not the user's device.
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await id(page, "pair-save").click();
+        assert.equal(pairWrites(), previousWrites);
         await visible(id(page, "confirm-action"));
         assert.equal(
           (
@@ -896,6 +936,27 @@ for (const consolePath of previewRequested
           200,
         );
         await hidden(disabledRow);
+        // On a narrow viewport, creating an unsaved draft must not rotate the
+        // existing code or change the approved devices.
+        await page.setViewportSize({ width: 320, height: 720 });
+        await id(page, "pair-settings").click();
+        const beforeMobile = pairWrites();
+        await id(page, "pair-generate").click();
+        const mobileDraft = await id(page, "pair-code").inputValue();
+        assert(/^[A-Za-z0-9_-]{24}$/.test(mobileDraft));
+        for (const selector of ["pair-generate", "pair-copy", "pair-save"]) {
+          const box = await id(page, selector).boundingBox();
+          assert(box && box.x >= 0 && box.x + box.width <= 321);
+        }
+        assert(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth + 1,
+          ),
+        );
+        await page.getByRole("button", { name: "取消", exact: true }).click();
+        await hidden(id(page, "pair-generate"));
+        assert.equal(pairWrites(), beforeMobile);
+        await visible(id(page, "device-demo-vps"));
         await id(page, "pair-disable").click();
         await visible(id(page, "confirm-action"));
         assert.equal(

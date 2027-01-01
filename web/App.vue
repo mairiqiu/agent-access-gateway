@@ -182,13 +182,16 @@ const agentForm = ref({ id: "", pub: "" });
 const pairSettingsOpen = ref(false);
 const pairCode = ref("");
 const pairCodeError = ref("");
+const pairCodeFeedback = ref("");
 // New code only exists in memory, during the explicit confirmation. It is
 // never added to the registration command, dashboard state, or storage.
+// Only an explicit copy may transfer the unsaved value to the clipboard.
 let pendingJoinCode = "";
 function clearPairDraft() {
   pairCode.value = "";
   pendingJoinCode = "";
   pairCodeError.value = "";
+  pairCodeFeedback.value = "";
 }
 function openPairSettings() {
   clearPairDraft();
@@ -198,6 +201,39 @@ function closePairSettings() {
   pairSettingsOpen.value = false;
   pairCode.value = "";
   pairCodeError.value = "";
+  pairCodeFeedback.value = "";
+}
+function onPairCodeEdited() {
+  pairCodeError.value = "";
+  pairCodeFeedback.value = "";
+}
+function generatePairCode() {
+  // 18 uniform CSPRNG bytes encode to exactly 24 URL-safe characters (144 bits).
+  // No network call, fallback to Math.random, or automatic saving.
+  try {
+    const random = globalThis.crypto.getRandomValues(new Uint8Array(18));
+    pairCode.value = btoa(String.fromCharCode(...random))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_");
+    pairCodeError.value = "";
+    pairCodeFeedback.value = "已生成 24 位随机匹配码，请复制保存后再继续确认。";
+  } catch {
+    pairCodeFeedback.value = "";
+    pairCodeError.value = "当前浏览器无法安全生成匹配码，请手动输入。";
+  }
+}
+async function copyPairCode() {
+  const value = pairCode.value;
+  if (!pairSettingsOpen.value || !value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    if (pairSettingsOpen.value && pairCode.value === value)
+      pairCodeFeedback.value = "已复制匹配码。它仍未保存，请继续确认。";
+  } catch {
+    if (pairSettingsOpen.value && pairCode.value === value)
+      pairCodeFeedback.value =
+        "无法访问剪贴板，请通过输入框的眼睛图标查看并手动复制。";
+  }
 }
 function planPairSettings(enabled) {
   if (enabled) {
@@ -218,6 +254,7 @@ function planPairSettings(enabled) {
     pendingJoinCode = code;
     pairCode.value = "";
     pairCodeError.value = "";
+    pairCodeFeedback.value = "";
     pairSettingsOpen.value = false;
   } else {
     clearPairDraft();
@@ -231,7 +268,7 @@ function planPairSettings(enabled) {
     subject: "设备登记方式",
     operation: "新版设备的可重复使用匹配码",
     description: enabled
-      ? "启用或更换后，所有尚未完成登记的设备信任申请都会被撤销。目标设备须重新提交；已登记设备不受影响。新匹配码保存后不会再次显示，请先妥善保存你自己输入的码。"
+      ? "启用或更换后，所有尚未完成登记的设备信任申请都会被撤销。目标设备须重新提交；已登记设备不受影响。新匹配码保存后不会再次显示，请先妥善保存。"
       : "关闭后，将拒绝新的匹配码登记申请并撤销尚未完成登记的申请。已登记设备不受影响。",
     route: "/admin/pair-settings",
     payload: { enabled },
@@ -1736,12 +1773,13 @@ async function saveAgent() {
         "
       >
         <p class="muted">
-          匹配码由你设置，可用于多台新设备的登记，直到你更换或关闭。它只允许提交设备信任申请，不直接授予访问权限。保存后不会再次显示，请先自行妥善保存。
+          匹配码可手动输入，也可随机生成并复制，可用于多台新设备的登记，直到你更换或关闭。它只允许提交设备信任申请，不直接授予访问权限。保存后不会再次显示，请先自行妥善保存。
         </p>
         <NForm @submit.prevent="planPairSettings(true)">
           <NFormItem label="新匹配码">
             <NInput
               v-model:value="pairCode"
+              @update:value="onPairCodeEdited"
               type="password"
               show-password-on="click"
               placeholder="至少 16 个字符的长口令"
@@ -1753,6 +1791,31 @@ async function saveAgent() {
               }"
             />
           </NFormItem>
+          <div class="pair-code-tools">
+            <NButton
+              data-testid="pair-generate"
+              secondary
+              @click="generatePairCode"
+            >
+              随机生成
+            </NButton>
+            <NButton
+              data-testid="pair-copy"
+              :disabled="!pairCode"
+              @click="copyPairCode"
+            >
+              复制匹配码
+            </NButton>
+          </div>
+          <NAlert
+            v-if="pairCodeFeedback"
+            type="info"
+            role="status"
+            data-testid="pair-code-feedback"
+            class="feedback"
+          >
+            {{ pairCodeFeedback }}
+          </NAlert>
           <NAlert
             v-if="pairCodeError"
             type="error"
