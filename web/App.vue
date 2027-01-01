@@ -983,7 +983,6 @@ async function saveAgent() {
                     : "管理员登录"
             }}
           </h1>
-          <p class="muted">控制设备访问与审批，不转发 SSH 或操作数据。</p>
           <NSpin
             v-if="authState === 'checking'"
             size="small"
@@ -1059,7 +1058,6 @@ async function saveAgent() {
             >
           </NForm>
         </NCard>
-        <p class="auth-footer">独立设备身份 · 最小权限 · 可撤销授权</p>
       </div>
     </div>
 

@@ -122,6 +122,17 @@ async function visible(locator) {
 async function hidden(locator) {
   await locator.waitFor({ state: "hidden", timeout });
 }
+async function checkLoginPage(page) {
+  await visible(id(page, "login-password"));
+  await visible(page.getByRole("heading", { name: "管理员登录", exact: true }));
+  await visible(id(page, "login-submit"));
+  for (const copy of [
+    "控制设备访问与审批，不转发 SSH 或操作数据。",
+    "独立设备身份 · 最小权限 · 可撤销授权",
+  ]) {
+    assert.equal(await page.getByText(copy, { exact: true }).count(), 0);
+  }
+}
 async function responseTo(page, route, action) {
   const base = new URL(page.url()).pathname.replace(/\/$/, "");
   const wait = page.waitForResponse(
@@ -285,7 +296,7 @@ for (const consolePath of previewRequested
           assert.equal((await page.goto(origin + old)).status(), 404);
         }
         await page.goto(origin + consolePath, { waitUntil: "networkidle" });
-        await visible(id(page, "login-password"));
+        await checkLoginPage(page);
         await hidden(id(page, "nav-approvals"));
         await snap(page, "login-desktop.png");
         const login = async (pw) =>
@@ -726,7 +737,7 @@ for (const consolePath of previewRequested
           await linkPage.goto(
             origin + consolePath + "#grant=" + firstGrant.slice(6),
           );
-          await visible(id(linkPage, "login-password"));
+          await checkLoginPage(linkPage);
           await hidden(id(linkPage, firstGrant));
           assert(!watched.some(([p]) => p.endsWith("/admin/focus")));
           await id(linkPage, "login-password").fill(password);
