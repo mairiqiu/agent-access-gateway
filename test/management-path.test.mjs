@@ -107,13 +107,18 @@ test("generic root and retired routes; custom console replaces default, keeps ap
     );
     assert.equal((await owner("/admin/state")).status, 200);
     assert.equal(
-      (await owner("/admin/device", { id: "device-a" }, { "X-AAG-CSRF": "" }))
-        .status,
+      (
+        await owner(
+          "/admin/pair-settings",
+          { enabled: false },
+          { "X-AAG-CSRF": "" },
+        )
+      ).status,
       403,
     );
     assert.equal(
-      (await owner("/admin/device", { id: "device-a" })).status,
-      201,
+      (await owner("/admin/pair-settings", { enabled: false })).status,
+      200,
     );
     assert.equal((await owner("/auth/logout", {})).status, 200);
     assert.equal((await owner("/admin/state")).status, 401);

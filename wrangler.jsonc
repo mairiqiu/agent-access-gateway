@@ -1,6 +1,7 @@
 {
   "name": "agent-access-gateway",
   "main": "worker/index.js",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "compatibility_date": "2025-11-01",
   "triggers": {"crons": ["17 */6 * * *"]},
   "d1_databases": [

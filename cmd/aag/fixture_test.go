@@ -38,14 +38,6 @@ func TestFixtureCLI(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/api/enroll":
-			v, _ := data["credential"].(string)
-			if data["device"] != "test-vps" || data["token"] != "one-time-demo" || !validCredential(v) || (credential != "" && credential != v) {
-				w.WriteHeader(403)
-				return
-			}
-			credential = v
-			fmt.Fprint(w, `{"ok":true}`)
 		case "/api/challenge":
 			exp := time.Now().Unix() + 90
 			s, _ := json.Marshal([]any{schema, origin, "ch-1", data["agent"], data["device"], data["action"], exp})
@@ -72,10 +64,13 @@ func TestFixtureCLI(t *testing.T) {
 	origin = server.URL
 	t.Setenv("AAG_FIXTURE_CONFIG", filepath.Join(t.TempDir(), "device.json"))
 	var out bytes.Buffer
-	for i := 0; i < 2; i++ {
-		if e = run([]string{"enroll", "--origin", origin, "--device", "test-vps"}, strings.NewReader("one-time-demo\n"), &out); e != nil {
-			t.Fatal(e)
-		}
+	// Already-paired fixture; pair_fixture_test exercises device-initiated pairing.
+	credential = pairTestSecret(20)
+	if e = writeConfig(configPath(), cfg{Origin: origin, Device: "test-vps", Credential: credential}); e != nil {
+		t.Fatal(e)
+	}
+	if e = run([]string{"enroll"}, nil, &out); e == nil {
+		t.Fatal("retired command still accepted")
 	}
 	if credential == "" || strings.Contains(out.String(), credential) {
 		t.Fatal("missing or disclosed device credential")

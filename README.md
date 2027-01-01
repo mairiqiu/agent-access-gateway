@@ -2,7 +2,7 @@
 
 **先在手机批准，再用标准 SSH 直连设备。** 只把“能不能做”交给 Cloudflare Workers；屏幕、文件、终端内容和 SSH 私钥均不经过授权中心。设备不用保存每个 AI 的长期公钥，更不需要共享管理员账户。
 
-**v0.2.0 的实际权限刻意很小：** 专用账户每次只返回固定的非交互状态；在 5 分钟登录许可内可以多次新建连接。另有一个需要单独批准的特权示范动作 `/usr/bin/id -u`，由本机管理员显式启动一次执行器。没有任意 shell、远程 sudo、ADB 或 Cloud-Phone 操作接口。
+**v0.2.1 的实际权限刻意很小：** 专用账户每次只返回固定的非交互状态；在 5 分钟登录许可内可以多次新建连接。另有一个需要单独批准的特权示范动作 `/usr/bin/id -u`，由本机管理员显式启动一次执行器。没有任意 shell、远程 sudo、ADB 或 Cloud-Phone 操作接口。
 
 ```mermaid
 sequenceDiagram
@@ -42,7 +42,7 @@ sequenceDiagram
 
 基于真实 [Soybean Admin v2.3.1](https://github.com/soybeanjs/soybean-admin/tree/v2.3.1)（MIT）核心布局与主题组件、Vue 3 与 Naive UI 的响应式管理台；桌面侧栏可折叠，手机左上角菜单展开左侧抽屉。支持浅色、深色、跟随系统及本地主题设置。审批确认、设备和 Agent 独立管理及审计保持原权限；自托管构建，不依赖外部 CDN。[UI 架构、构建及浏览器验收](docs/ui.md)
 
-**可选手机提醒：** 在管理页「通知设置」配置 Bark、Telegram、PushPlus 或 Server酱，可多选。先点测试，从自己的书签进入审批。[配置与验证步骤](docs/notifications.md)
+**可选手机提醒：** 在管理页「通知设置」配置自建 Bark、Telegram、PushPlus 或 Server酱，可多选。先点测试，从自己的书签进入审批。[配置与验证步骤](docs/notifications.md)
 
 ### 从源码验证
 
@@ -61,4 +61,4 @@ CGO_ENABLED=0 go build -o bin/aag ./cmd/aag
 bash scripts/sshd-test-docker.sh "$PWD/bin/aag"
 ```
 
-`aagfixture` 只用于回环测试，**不发布**。PR 不接触部署凭据；发布必须通过 CI。普通 main push 只验证（并按显式开关部署 Worker）；发布者须另交一次只改 `.release/request.json` 的单独 main 提交，内容如 `{"version":"0.2.0"}`，版本须匹配 package.json 和 Go CLI。成功构建后由 Actions 创建 tag 和 Release；已有同提交完整版本则不修改。生产前做设备兼容性检查、配置备份和独立安全审查。本仓库不包含任何真实主机、凭据或客户信息。
+`aagfixture` 只用于回环测试，**不发布**。PR 不接触部署凭据；发布必须通过 CI。普通 main push 只验证（并按显式开关部署 Worker）；发布者须另交一次只改 `.release/request.json` 的单独 main 提交，内容如 `{"version":"0.2.1"}`，版本须匹配 package.json 和 Go CLI。成功构建后由 Actions 创建 tag 和 Release；已有同提交完整版本则不修改。生产前做设备兼容性检查、配置备份和独立安全审查。本仓库不包含任何真实主机、凭据或客户信息。

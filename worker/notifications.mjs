@@ -1,5 +1,5 @@
-// Provider addresses and notification text are constants. No URL supplied by
-// an agent, owner form or upstream response is used as an outgoing destination.
+// Only the owner can choose a public HTTPS Bark destination. Agent input and
+// provider responses can never select an endpoint or change notification text.
 const providers = ["bark", "telegram", "pushplus", "serverchan"];
 const enc = new TextEncoder();
 const b64 = (v) => btoa(String.fromCharCode(...new Uint8Array(v)));
@@ -60,8 +60,52 @@ const keyRE = {
 function valid(s, re) {
   return typeof s === "string" && s.trim() === s && re.test(s);
 }
+// Only public HTTPS DNS names, optionally with a simple reverse-proxy prefix.
+// Do not use a DNS preflight, which races the final lookup. On Workers the
+// global public fetch enforces the private-address block at connection time.
+const barkOfficial = "https://api.day.app";
+function barkBase(raw, key) {
+  const bad = () => fail(400, "invalid Bark server");
+  if (
+    typeof raw !== "string" ||
+    raw.length > 512 ||
+    !/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9_-]+)*\/?$/i.test(raw)
+  )
+    bad();
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    bad();
+  }
+  const h = u.hostname;
+  const labels = h.split(".");
+  if (
+    labels.length < 2 ||
+    h.length > 253 ||
+    !labels.every((x) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x)) ||
+    !/^[a-z]{2,63}$/.test(labels.at(-1)) ||
+    /(?:^|\.)(?:localhost|local|localdomain|lan|home|internal|intranet|invalid|test|onion|alt|arpa)$/.test(
+      h,
+    ) ||
+    h === "metadata.google.com" ||
+    h === "metadata.goog" ||
+    h === "api.day.app" ||
+    h.endsWith(".api.day.app") ||
+    (u.port && !["2053", "2083", "2087", "2096", "8443"].includes(u.port)) ||
+    u.pathname.split("/").includes(key) ||
+    /\/push\/?$/i.test(u.pathname)
+  )
+    bad();
+  return u.origin + u.pathname.replace(/\/$/, "");
+}
 function validate(provider, value) {
-  const fields = provider === "telegram" ? ["key", "chat"] : ["key"];
+  const fields =
+    provider === "telegram"
+      ? ["key", "chat"]
+      : provider === "bark" && value && Object.hasOwn(value, "server")
+        ? ["key", "server"]
+        : ["key"];
   if (
     !value ||
     typeof value !== "object" ||
@@ -71,7 +115,12 @@ function validate(provider, value) {
     (provider === "telegram" && !valid(value.chat, /^-?[1-9]\d{0,19}$/))
   )
     fail(400, "invalid channel credentials");
-  return Object.fromEntries(fields.map((k) => [k, value[k]]));
+  return Object.fromEntries(
+    fields.map((k) => [
+      k,
+      k === "server" ? barkBase(value.server, value.key) : value[k],
+    ]),
+  );
 }
 function channel(provider, row, env) {
   const legacy =
@@ -91,6 +140,18 @@ const rowFor = (db, provider) =>
     "SELECT provider,sealed,legacy,enabled,rev FROM notification_channels WHERE provider=?",
     provider,
   ).first();
+async function publicChannel(provider, row, env, db) {
+  const state = channel(provider, row, env);
+  if (provider !== "bark") return state;
+  // Return only the delivery mode. Neither the server URL nor key is echoed.
+  const custom =
+    row?.sealed &&
+    Object.hasOwn(await open(db, provider, row.sealed), "server");
+  return {
+    ...state,
+    barkMode: custom || !state.configured ? "custom" : "official",
+  };
+}
 export async function notificationSettings(db, env) {
   const { results } = await db
     .prepare(
@@ -98,11 +159,14 @@ export async function notificationSettings(db, env) {
     )
     .all();
   return {
-    channels: providers.map((p) =>
-      channel(
-        p,
-        results.find((r) => r.provider === p),
-        env,
+    channels: await Promise.all(
+      providers.map((p) =>
+        publicChannel(
+          p,
+          results.find((r) => r.provider === p),
+          env,
+          db,
+        ),
       ),
     ),
   };
@@ -123,7 +187,7 @@ async function transfer(p, c, purpose) {
   let url, data;
   switch (p) {
     case "bark":
-      url = "https://api.day.app/push";
+      url = (Object.hasOwn(c, "server") ? c.server : barkOfficial) + "/push";
       data = { device_key: c.key, title, body: text };
       break;
     case "telegram":
@@ -256,7 +320,25 @@ export async function changeNotification(db, env, b) {
   let sealed = clear ? null : old?.sealed || null,
     legacy = !clear && state.source === "worker";
   if (!clear && b.credentials !== undefined) {
-    sealed = await seal(db, p, validate(p, b.credentials));
+    const nextCreds = validate(p, b.credentials);
+    // An old client must not silently reset a self-hosted channel to official
+    // when it submits only a replacement Key. Switching hosts is explicit.
+    if (
+      p === "bark" &&
+      !Object.hasOwn(nextCreds, "server") &&
+      old?.sealed &&
+      Object.hasOwn(await open(db, p, old.sealed), "server") &&
+      b.barkMode !== "official"
+    )
+      fail(400, "choose Bark server explicitly");
+    if (
+      p === "bark" &&
+      b.barkMode !== undefined &&
+      b.barkMode !==
+        (Object.hasOwn(nextCreds, "server") ? "custom" : "official")
+    )
+      fail(400, "Bark server required");
+    sealed = await seal(db, p, nextCreds);
     legacy = false;
   }
   const enabled = !clear && b.enabled;
@@ -288,10 +370,11 @@ export async function changeNotification(db, env, b) {
   ]);
   if (!r.meta.changes) fail(409, "settings changed");
   return {
-    channel: channel(
+    channel: await publicChannel(
       p,
       { provider: p, sealed, legacy, enabled, rev: b.rev + 1 },
       env,
+      db,
     ),
   };
 }

@@ -8,6 +8,8 @@ import {
   NFormItem,
   NInput,
   NCheckbox,
+  NRadioGroup,
+  NRadio,
   NTag,
   NSpin,
 } from "naive-ui";
@@ -19,7 +21,7 @@ const spec = {
   bark: {
     name: "Bark",
     label: "设备 Key",
-    help: "在 Bark 的推送地址中复制设备 Key，不要粘贴整个 URL。仅支持 api.day.app。",
+    help: "选定 Bark 服务器后，请填写在该服务器注册的设备 Key。",
   },
   telegram: {
     name: "Telegram",
@@ -42,6 +44,8 @@ const rows = ref([]),
   enabled = ref(false),
   key = ref(""),
   chat = ref(""),
+  barkMode = ref("custom"),
+  server = ref(""),
   busy = ref(false),
   loading = ref(true),
   msg = ref(""),
@@ -49,6 +53,19 @@ const rows = ref([]),
   confirmClear = ref(false);
 const current = computed(() => rows.value.find((x) => x.provider === p.value));
 const frozen = computed(() => !!props.locked || busy.value || loading.value);
+const changedMode = computed(
+  () =>
+    p.value === "bark" &&
+    barkMode.value !== (current.value?.barkMode || "custom"),
+);
+const dirty = computed(
+  () =>
+    !!key.value ||
+    !!chat.value ||
+    !!server.value ||
+    changedMode.value ||
+    enabled.value !== !!current.value?.enabled,
+);
 const labels = {
   none: "未配置",
   worker: "现有 Worker Secret",
@@ -57,6 +74,8 @@ const labels = {
 function reset() {
   enabled.value = !!current.value?.enabled;
   key.value = "";
+  server.value = "";
+  barkMode.value = current.value?.barkMode || "custom";
   chat.value = "";
   confirmClear.value = false;
 }
@@ -88,7 +107,23 @@ async function act(op) {
   const body = { provider, op, rev: row.rev };
   if (op === "save") {
     body.enabled = enabled.value;
-    if (key.value || (provider === "telegram" && chat.value)) {
+    if (
+      provider === "bark" &&
+      (key.value || server.value || changedMode.value)
+    ) {
+      if (!key.value || (barkMode.value === "custom" && !server.value.trim())) {
+        error.value =
+          barkMode.value === "custom"
+            ? "设置或更换自建服务时，请同时填写服务器地址和该服务器的设备 Key。"
+            : "切换到官方服务时，请重新填写官方服务的设备 Key。";
+        return;
+      }
+      body.barkMode = barkMode.value;
+      body.credentials = {
+        key: key.value,
+        ...(barkMode.value === "custom" ? { server: server.value.trim() } : {}),
+      };
+    } else if (key.value || (provider === "telegram" && chat.value)) {
       if (!key.value || (provider === "telegram" && !chat.value)) {
         error.value = "更换 Telegram 凭据时，请同时填写 Bot Token 和 Chat ID。";
         return;
@@ -130,7 +165,10 @@ async function act(op) {
       await load();
       error.value = "配置已改变，已重新载入。请确认后重试。";
     } else if (e.status === 400)
-      error.value = "凭据格式不正确。请按本渠道说明填写，不要粘贴完整链接。";
+      error.value =
+        provider === "bark"
+          ? "请核对服务器和设备 Key。地址仅支持公网 HTTPS 域名，可含反代路径，不能包含 Key、/push、查询参数或账号密码。"
+          : "凭据格式不正确。请按本渠道说明填写，不要粘贴完整链接。";
     else if (e.status === 429) error.value = "测试过于频繁，请等 30 秒再试。";
     else error.value = e.message;
   } finally {
@@ -172,6 +210,46 @@ async function act(op) {
       </div>
       <p class="record-meta">{{ spec[p].help }}</p>
       <NForm @submit.prevent="act('save')">
+        <template v-if="p === 'bark'">
+          <NFormItem label="推送服务">
+            <NRadioGroup
+              v-model:value="barkMode"
+              :disabled="frozen"
+              name="bark-service"
+              @update:value="server = ''"
+            >
+              <NRadio value="custom" data-testid="bark-custom">自建服务</NRadio>
+              <NRadio value="official" data-testid="bark-official"
+                >官方服务</NRadio
+              >
+            </NRadioGroup>
+          </NFormItem>
+          <NFormItem v-if="barkMode === 'custom'" label="自建服务器地址">
+            <NInput
+              v-model:value="server"
+              :disabled="frozen"
+              :placeholder="
+                current.configured && current.barkMode === 'custom'
+                  ? '地址已保存，留空不更改'
+                  : 'https://bark.example.com'
+              "
+              :input-props="{
+                autocomplete: 'off',
+                spellcheck: false,
+                autocapitalize: 'none',
+                inputmode: 'url',
+                'data-testid': 'bark-server',
+              }"
+            />
+          </NFormItem>
+          <p class="security-footnote">
+            {{
+              barkMode === "custom"
+                ? "只发到自建服务，不会回退到官方。地址不要带设备 Key 或 /push；修改时请同时填写地址和 Key。"
+                : "仅在此模式使用 api.day.app；请填写在官方服务注册的设备 Key。"
+            }}
+          </p>
+        </template>
         <NFormItem :label="spec[p].label"
           ><NInput
             type="password"
@@ -218,7 +296,7 @@ async function act(op) {
           >
           <NButton
             size="large"
-            :disabled="frozen || !current.configured || !!key || !!chat"
+            :disabled="frozen || !current.configured || dirty"
             data-testid="notify-test"
             @click="act('test')"
             >发送测试通知</NButton

@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -56,17 +57,17 @@ export function emulator(password, extra, outbound) {
 
 // All migrations use one statement per top-level entry. CREATE TRIGGER bodies
 // contain ';', so don't split arbitrary semicolons (D1 prepares full triggers).
-export async function migrate(db) {
+export async function migrate(db, accept = () => true) {
   for (const name of (await readdir("migrations"))
-    .filter((n) => n.endsWith(".sql"))
+    .filter((n) => n.endsWith(".sql") && accept(n))
     .sort()) {
     const sql = await readFile("migrations/" + name, "utf8");
     const ddl = sql
       .replace(/^\s*--[^\n]*(?:\n|$)/gm, "")
       .trim()
-      .split(/;\s*\n(?=(?:CREATE|PRAGMA|ALTER|INSERT|UPDATE|DROP) )/i)
+      .split(/;\s*\n(?=(?:CREATE|PRAGMA|ALTER|INSERT|UPDATE|DELETE|DROP) )/i)
       .filter(Boolean);
-    for (const statement of ddl) await db.prepare(statement).run();
+    await db.batch(ddl.map((statement) => db.prepare(statement)));
   }
 }
 
@@ -141,4 +142,15 @@ export async function loginOwner(
     )("/auth/login", { password }),
     200,
   );
+}
+
+// Synthetic, already-trusted devices isolate operation/notification tests from
+// pairing notifications. The pairing and CLI E2E suites exercise onboarding.
+export async function seedTrustedFixture(db, device) {
+  const credential = randomBytes(32).toString("base64url");
+  await db
+    .prepare("INSERT INTO devices(id,cred_hash) VALUES(?,?)")
+    .bind(device, createHash("sha256").update(credential).digest("hex"))
+    .run();
+  return { device, credential };
 }

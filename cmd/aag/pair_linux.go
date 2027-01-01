@@ -597,16 +597,3 @@ func register(args []string, in io.Reader, out io.Writer) error {
 		checkedPoll = true
 	}
 }
-
-// Legacy enrollment is intentionally retained, but do not combine two enrollment
-// mechanisms using the same device.json. The lock protects the legacy write.
-func legacyEnrollmentLock(fn func() error) error {
-	return withPairLock(func() error {
-		if _, e := readPending(); e == nil {
-			return errors.New("pending device pairing exists; finish the same register command first")
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-		return fn()
-	})
-}

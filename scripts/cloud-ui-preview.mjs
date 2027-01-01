@@ -49,6 +49,7 @@ export function dedicatedConfig(base, name, databaseId) {
     name,
     main: base.main,
     compatibility_date: base.compatibility_date,
+    compatibility_flags: ["global_fetch_strictly_public"],
     workers_dev: true,
     d1_databases: [
       {

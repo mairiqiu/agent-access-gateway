@@ -68,7 +68,6 @@ const devicePaths = new Set([
   "/api/pair/poll",
   "/api/challenge",
   "/api/request",
-  "/api/enroll",
   "/api/lookup",
   "/api/consume",
   "/api/result",
@@ -83,7 +82,6 @@ const managementPaths = new Set([
   "/admin/notifications",
   "/admin/state",
   "/admin/agent",
-  "/admin/device",
   "/admin/enable",
   "/admin/decision",
   "/admin/pair-decision",
@@ -309,10 +307,17 @@ async function route(req, env, ctx) {
       // A lowered runtime limit rolls only unapproved proposals, immediately
       // when the owner refreshes, and on every new valid registration.
       if (before.n > cap) await db.batch(fifoStatements(db, cap));
+      // Keep the original API for older clients. The device-management view
+      // requests enrolled identities only; hidden invitations must not use
+      // their page slots or inflate the displayed count.
+      const deviceFilter =
+        url.searchParams.get("devices") === "enrolled"
+          ? " WHERE cred_hash IS NOT NULL"
+          : "";
       const [a, d, g, e, pairs, pairing, counts] = await db.batch([
         db.prepare("SELECT id,pub,enabled FROM agents ORDER BY id LIMIT 100"),
         q(
-          "SELECT id,enabled,cred_hash IS NOT NULL AS enrolled FROM devices ORDER BY id LIMIT 100 OFFSET ?",
+          `SELECT id,enabled,cred_hash IS NOT NULL AS enrolled FROM devices${deviceFilter} ORDER BY id LIMIT 100 OFFSET ?`,
           pageOffset(url, "devicePage"),
         ),
         db.prepare(`SELECT g.id,g.agent,g.device,g.action,g.state,g.created,g.until,g.result,
@@ -324,7 +329,7 @@ async function route(req, env, ctx) {
         ),
         q(pairStateSQL, pageOffset(url, "pairPage")),
         db.prepare(pairSettingsSQL),
-        db.prepare(`SELECT (SELECT count(*) FROM devices) AS devices,
+        db.prepare(`SELECT (SELECT count(*) FROM devices${deviceFilter}) AS devices,
           (SELECT count(*) FROM device_pairs) AS pairs,
           (SELECT count(*) FROM device_pairs WHERE state='pending' AND until>unixepoch()) AS pendingPairs`),
       ]);
@@ -365,20 +370,6 @@ async function route(req, env, ctx) {
       ).run();
       if (!r.meta.changes) fail(409, "duplicate identity or key");
       return send({ id }, 201);
-    }
-    if (p === "/admin/device") {
-      const id = validName(b.id),
-        token = random();
-      const rr = await q(
-        `INSERT INTO devices(id,enroll_hash,enroll_until) SELECT ?,?,unixepoch()+600
-         WHERE NOT EXISTS(SELECT 1 FROM device_pairs WHERE device=? AND state='approved' AND until>unixepoch())
-         ON CONFLICT(id) DO UPDATE SET enroll_hash=excluded.enroll_hash,enroll_until=excluded.enroll_until WHERE devices.cred_hash IS NULL AND devices.enabled=1`,
-        id,
-        await hash(token),
-        id,
-      ).run();
-      if (!rr.meta.changes) fail(409, "already registered or disabled");
-      return send({ id, token, ttl: 600 }, 201);
     }
     if (p === "/admin/enable") {
       if (
@@ -497,25 +488,6 @@ async function route(req, env, ctx) {
       ctx.waitUntil(notifyPending(db, env).catch(() => {}));
     }
     return send(ready, r[1].meta.changes ? 201 : 200);
-  }
-  if (p === "/api/enroll") {
-    const d = validName(b.device);
-    if (
-      !/^[A-Za-z0-9_-]{43}$/.test(b.credential || "") ||
-      !/^[A-Za-z0-9_-]{43}$/.test(b.token || "")
-    )
-      fail(403);
-    const cred = await hash(b.credential),
-      t = await hash(b.token);
-    const r = await q(
-      `UPDATE devices SET cred_hash=? WHERE id=? AND enabled=1 AND enroll_hash=? AND ((cred_hash IS NULL AND enroll_until>unixepoch()) OR cred_hash=?)`,
-      cred,
-      d,
-      t,
-      cred,
-    ).run();
-    if (!r.meta.changes) fail(403);
-    return send({ ok: true });
   }
   const d = validName(b.device),
     cred = bearer(req);

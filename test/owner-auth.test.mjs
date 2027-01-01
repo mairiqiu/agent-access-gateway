@@ -130,32 +130,35 @@ test("password-only login, atomic server keys, Secure cookie, CSRF, revocation a
       200,
     );
 
-    const device = { id: "csrf-check" };
+    const setting = { enabled: false };
     assert.equal(
-      (await owner("/admin/device", device, { "X-AAG-CSRF": "" })).status,
+      (await owner("/admin/pair-settings", setting, { "X-AAG-CSRF": "" }))
+        .status,
       403,
     );
     assert.equal(
-      (await owner("/admin/device", device, { "X-AAG-CSRF": token() })).status,
+      (await owner("/admin/pair-settings", setting, { "X-AAG-CSRF": token() }))
+        .status,
       403,
     );
     assert.equal(
       (
-        await owner("/admin/device", device, {
+        await owner("/admin/pair-settings", setting, {
           Origin: "https://attacker.example",
         })
       ).status,
       403,
     );
     assert.equal(
-      (await owner("/admin/device", device, { Origin: "" })).status,
+      (await owner("/admin/pair-settings", setting, { Origin: "" })).status,
       403,
     );
     assert.equal(
-      (await guest("/admin/device", device, { Cookie: session.cookie })).status,
+      (await guest("/admin/pair-settings", setting, { Cookie: session.cookie }))
+        .status,
       403,
     );
-    assert.equal((await owner("/admin/device", device)).status, 201);
+    assert.equal((await owner("/admin/pair-settings", setting)).status, 200);
 
     assert.equal(
       (await owner("/auth/logout", {}, { "X-AAG-CSRF": token() })).status,

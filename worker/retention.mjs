@@ -101,16 +101,6 @@ export async function runMaintenance(db, env, force = false) {
       "DELETE FROM owner_sessions WHERE token_hash IN (SELECT token_hash FROM owner_sessions WHERE expires<=unixepoch() LIMIT ?)",
       BATCH,
     ),
-    // Old unclaimed legacy codes only; never auto-delete a registered device
-    // or a disabled identity the owner explicitly wants to keep.
-    q(
-      db,
-      `DELETE FROM devices WHERE id IN (SELECT id FROM devices
-      WHERE cred_hash IS NULL AND enabled=1 AND enroll_until<=unixepoch()-?
-      AND NOT EXISTS(SELECT 1 FROM grants WHERE device=devices.id) LIMIT ?)`,
-      pairAge,
-      BATCH,
-    ),
     q(
       db,
       `UPDATE grants SET state='expired' WHERE id IN (SELECT id FROM grants

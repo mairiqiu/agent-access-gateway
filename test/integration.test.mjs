@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
-import { emulator, migrate, loginOwner, browser } from "./fixture.mjs";
+import {
+  emulator,
+  migrate,
+  loginOwner,
+  browser,
+  seedTrustedFixture,
+} from "./fixture.mjs";
 const rand = () => randomBytes(32).toString("base64url"),
   ORIGIN = "https://fixture.example";
 async function harness() {
@@ -59,20 +65,8 @@ async function harness() {
       (await admin("agent", { id: "beta", pub: "ssh-ed25519 " + b.wire }))[0],
       201,
     );
-    const dev = async (name) => {
-      const [s, { token }] = await admin("device", { id: name });
-      assert.equal(s, 201);
-      const data = { device: name, token, credential: rand() };
-      assert.equal((await post("/api/enroll", data))[0], 200);
-      assert.equal((await post("/api/enroll", data))[0], 200);
-      assert.equal(
-        (await post("/api/enroll", { ...data, credential: rand() }))[0],
-        403,
-      );
-      return data;
-    };
-    const first = await dev("box-one"),
-      second = await dev("box-two");
+    const first = await seedTrustedFixture(db, "box-one"),
+      second = await seedTrustedFixture(db, "box-two");
     const challenge = async (agent, device, action) => {
       const [s, c] = await post("/api/challenge", { agent, device, action });
       assert.equal(s, 200);

@@ -1,4 +1,4 @@
-# AAG 命令参考 · v0.2.0
+# AAG 命令参考 · v0.2.1
 
 一个 Go 程序、两种角色：**请求方**用 `request` 证明“我持有注册的 Agent 私钥”，**设备方**用 `lookup` 核对“主人是否授权这把公钥登录此设备”。不需要把每个 Agent 的公钥写入 NAS/VPS 的个人 `authorized_keys`。本版不转发网络流量，不开放任意 shell。
 
@@ -42,7 +42,7 @@
 
   未登记时的本地私有 proof 文件仅 root 可读（device.json.pending，0600）。若确实要取消本机这次待配对身份，可用相同 origin 和 device 执行 --cancel-pending；它只删除本地待配对文件，不触碰有效设备凭据，不会撤销服务器已出现的申请，主人应拒绝/撤销或等它过期。指纹时间窗已过的未提交申请会重新生成新指纹再申请，不会复用旧审批。
 
-- **旧设备兼容方式（非默认）**：原有 aag enroll --origin ... --device ... 仍可通过管理员明确创建的10分钟一次性注册码使用；新设备建议使用上述 register。不能和进行中的本机 register 同时混用。已有正常 device.json 的同一设备不会被 register 自动替换。确需忘记旧身份并在同一台设备重新登记时，先由主人在中心停用/移除旧设备，再由该设备管理员将固定路径 /etc/agent-access-gateway/device.json 移入 root 独占的安全备份位置（保留0600/0640权限），确认不存在活跃配对，重新运行 register；不要覆盖活动凭据或共享备份。
+- **新设备仅从 CLI 的 `register` 发起。** 管理界面不添加设备或签发注册码。新版服务端不接受旧命令 `enroll` 和未兑换的旧注册码；请使用 v0.2.1 CLI 并改用上述流程。已有正常 device.json 的同一设备不会被 register 自动替换。确需忘记旧身份并在同一台设备重新登记时，先由主人在中心停用/移除旧设备，再由该设备管理员将固定路径 /etc/agent-access-gateway/device.json 移入 root 独占的安全备份位置（保留0600/0640权限），确认不存在活跃配对，重新运行 register；不要覆盖活动凭据或共享备份。
 - 配置路径：`/etc/agent-access-gateway/device.json`，只能为 `root:aag-lookup` 0640。设备目录是 root 所有、非 root 不能修改；查询身份可读，Agent 登录身份不可读。向外只发 TLS，校验证书和主机名，失败即拒绝，不跟随重定向。生产程序不接收参数/环境变量来覆盖此路径、禁用 TLS 或指向外部 HTTP。
 - **独立受控提权示例**：先有有效的同设备登录许可，再由 Agent 提交 `--action root-status` 的单独申请。主人在控制手机批准后，**设备本地管理员**运行 `sudo /usr/local/libexec/aag execute-one`；不把 sudo 交给 Agent，不替 Agent 保存 root 密码。唯一支持的操作是固定 `/usr/bin/id -u`，仅验证返回值是否为 0，回传结果布尔值，不上传 stdout。消费成功即失效，执行失败或结果上报失败也不自动尝试重做。管理服务无法连接时不会执行。无已批准操作则显示 `no approved action`。
 - `lookup` 由 sshd 的 `AuthorizedKeysCommand` 调用。请勿将 `agent` 加入 `sudo`、`docker` 或 `aag-lookup` 组；保留独立的人工应急管理员。

@@ -416,8 +416,8 @@ export async function pairPoll(db, origin, b, send) {
     await db.batch([
       q(
         db,
-        `INSERT OR IGNORE INTO devices(id,enroll_hash,enroll_until,cred_hash,enabled)
-       SELECT device,NULL,0,?,1 FROM device_pairs WHERE id=? AND origin=? AND state='approved' AND until>unixepoch()`,
+        `INSERT OR IGNORE INTO devices(id,cred_hash,enabled)
+       SELECT device,?,1 FROM device_pairs WHERE id=? AND origin=? AND state='approved' AND until>unixepoch()`,
         digest,
         b.id,
         origin,
