@@ -204,7 +204,7 @@ function createController(env) {
             ).catch(() => {});
             if (s.origin) {
               try {
-                const r = await fetch(s.origin + "/auth/status", {
+                const r = await fetch(s.origin + "/console/auth/status", {
                   redirect: "error",
                   signal: AbortSignal.timeout(15000),
                 });

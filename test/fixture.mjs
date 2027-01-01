@@ -2,9 +2,18 @@ import { readFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
-export function options(password, extra = {}) {
+export function options(password, extra = {}, outbound) {
   const modules = Object.fromEntries(
-    ["index.js", "ui.mjs", "ui.generated.mjs", "auth.mjs"].map((n) => [
+    [
+      "index.js",
+      "ui.mjs",
+      "ui.generated.mjs",
+      "auth.mjs",
+      "pairing.mjs",
+      "limits.mjs",
+      "retention.mjs",
+      "notifications.mjs",
+    ].map((n) => [
       "worker/" + n,
       { type: "esm", contents: readFileSync("worker/" + n, "utf8") },
     ]),
@@ -16,6 +25,9 @@ export function options(password, extra = {}) {
     enableDevRegistry: false,
     workers: [
       {
+        ...(outbound
+          ? { dev: { outboundService: { type: "fetcher", handler: outbound } } }
+          : {}),
         config: {
           name: "aag",
           compatibilityDate: "2025-11-01",
@@ -36,8 +48,8 @@ export function options(password, extra = {}) {
     ],
   };
 }
-export function emulator(password, extra) {
-  return new Miniflare(options(password, extra));
+export function emulator(password, extra, outbound) {
+  return new Miniflare(options(password, extra, outbound));
 }
 
 // All migrations use one statement per top-level entry. CREATE TRIGGER bodies
@@ -56,21 +68,31 @@ export async function migrate(db) {
   }
 }
 
-export function browser(fetcher, origin, session = null) {
+export const defaultConsole = "/console";
+export function browser(
+  fetcher,
+  origin,
+  session = null,
+  consolePath = defaultConsole,
+) {
   return async (route, body, headers = {}) =>
-    fetcher(origin + route, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        ...(body === undefined
-          ? {}
-          : { "Content-Type": "application/json", Origin: origin }),
-        ...(session
-          ? { Cookie: session.cookie, "X-AAG-CSRF": session.csrf }
-          : {}),
-        ...headers,
+    fetcher(
+      origin +
+        (/^\/(?:auth|admin)\//.test(route) ? consolePath + route : route),
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(body === undefined
+            ? {}
+            : { "Content-Type": "application/json", Origin: origin }),
+          ...(session
+            ? { Cookie: session.cookie, "X-AAG-CSRF": session.csrf }
+            : {}),
+          ...headers,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    );
 }
 
 export async function sessionFrom(response, status) {
@@ -102,9 +124,19 @@ export async function sessionFrom(response, status) {
   return { cookie, csrf: out.csrf };
 }
 
-export async function loginOwner(fetcher, origin, password) {
+export async function loginOwner(
+  fetcher,
+  origin,
+  password,
+  consolePath = defaultConsole,
+) {
   return sessionFrom(
-    await browser(fetcher, origin)("/auth/login", { password }),
+    await browser(
+      fetcher,
+      origin,
+      null,
+      consolePath,
+    )("/auth/login", { password }),
     200,
   );
 }

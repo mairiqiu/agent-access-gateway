@@ -259,24 +259,105 @@ test("password replacement invalidates existing session generations", async () =
   });
 });
 
-test("repeated invalid password submissions are throttled", async () => {
+test("five failed attempts per source IP, concurrent reservation, retry, expiry, successful reset and bounded audit", async () => {
   const password = token();
-  await withAuthFixture(password, async ({ guest }) => {
-    await sessionFrom(await guest("/auth/login", { password }), 200);
-    let limit = false;
-    for (let i = 0; i < 50; i++) {
-      const r = await guest("/auth/login", {
-        password: "test-only-wrong-" + i,
-      });
-      if (r.status === 429) {
-        limit = true;
-        assert.equal(i, 8);
-        break;
-      }
+  await withAuthFixture(password, async ({ guest, db }) => {
+    const headers = (ip, spoof = "") => ({
+      "CF-Connecting-IP": ip,
+      ...(spoof ? { "X-Forwarded-For": spoof } : {}),
+    });
+    const login = (pw, ip, spoof) =>
+      guest("/auth/login", { password: pw }, headers(ip, spoof));
+    const ip = "192.0.2.41",
+      second = "192.0.2.42";
+    await sessionFrom(await login(password, ip), 200);
+    for (let i = 0; i < 4; i++) {
+      const r = await login(token(), ip);
       assert.equal(r.status, 401);
-      assert(!r.headers.get("set-cookie"));
+      assert.deepEqual(await r.json(), { error: "invalid credentials" });
+      assert(!r.headers.has("set-cookie"));
     }
-    assert(limit, "bounded retries must trigger rate limiting");
+    // Correct password before lock resets this source, including first login.
+    await sessionFrom(await login(password, ip), 200);
+    const results = await Promise.all(
+      Array.from({ length: 9 }, (_, i) =>
+        login(token(), ip, "198.51.100." + i),
+      ),
+    );
+    assert.equal(results.filter((r) => r.status === 401).length, 5);
+    assert.equal(results.filter((r) => r.status === 429).length, 4);
+    for (const r of results.filter((r) => r.status === 429)) {
+      const delay = Number(r.headers.get("Retry-After"));
+      assert(Number.isInteger(delay) && delay >= 1 && delay <= 900);
+      assert(!r.headers.has("set-cookie"));
+      assert.deepEqual(await r.json(), {
+        error: "too many attempts; try again later",
+      });
+    }
+    assert.equal((await login(password, ip)).status, 429);
+    // A locked source cannot deny another IP (and XFF is not trusted).
+    await sessionFrom(await login(password, second), 200);
+    const record = await db
+      .prepare(
+        "SELECT started,count FROM owner_attempts WHERE bucket LIKE 'login:v2:source:%'",
+      )
+      .all();
+    assert.equal(record.results.length, 1);
+    assert.equal(record.results[0].count, 5);
+    const before = record.results[0].started;
+    assert.equal((await login(token(), ip)).status, 429);
+    assert.equal(
+      (
+        await db
+          .prepare(
+            "SELECT started FROM owner_attempts WHERE bucket LIKE 'login:v2:source:%'",
+          )
+          .first()
+      ).started,
+      before,
+    );
+    await db
+      .prepare(
+        "UPDATE owner_attempts SET started=unixepoch()-901 WHERE bucket LIKE 'login:v2:source:%'",
+      )
+      .run();
+    await sessionFrom(await login(password, ip), 200);
+    // Changing IPv6 suffix or equivalent notation does not bypass the /64.
+    for (const source of [
+      "2001:db8:abcd:1234::1",
+      "2001:DB8:ABCD:1234:0:0:0:2",
+      "2001:db8:abcd:1234::3",
+      "2001:db8:abcd:1234::4",
+      "2001:db8:abcd:1234::5",
+    ])
+      assert.equal((await login(token(), source)).status, 401);
+    assert.equal(
+      (await login(password, "2001:db8:abcd:1234::999")).status,
+      429,
+    );
+    await sessionFrom(await login(password, "2001:db8:abcd:1235::1"), 200);
+    const events = (
+      await db
+        .prepare(
+          "SELECT detail,count(*) AS n FROM events WHERE detail IN ('login-failed','login-throttled') GROUP BY detail",
+        )
+        .all()
+    ).results;
+    assert.deepEqual(
+      events.sort((a, b) => a.detail.localeCompare(b.detail)),
+      [
+        { detail: "login-failed", n: 1 },
+        { detail: "login-throttled", n: 1 },
+      ],
+    );
+    const serialized = JSON.stringify(
+      (await db.prepare("SELECT * FROM owner_attempts").all()).results,
+    );
+    assert(
+      !serialized.includes(ip) &&
+        !serialized.includes("2001:db8") &&
+        !serialized.includes(password),
+    );
   });
 });
 

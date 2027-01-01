@@ -21,7 +21,7 @@ sudo bash install/linux.sh install \
 **如何保护现有会话：** 安装期间专用 `agent` 账户先保持过期停用并使用 `nologin`。仅当 `sshd -t`、`sshd -T -C` 检查（IPv4、IPv6 样例）以及管理员配置对照全部通过，才 reload 标准 ssh.service，再将 `agent` 切换到可供 sshd 执行固定 helper 的 shell。**绝不请求 restart。** 这些离线检查不能代替真实的第二次管理员登录：安装后立即用另一连接实际登录管理员账号，确认正常后再关闭原会话。高级源地址/Host Match、定制 `-f/-o`、厂商策略及多 sshd 实例必须逐条单独审核；无法确认应停止，不要放宽保护去“配通”。检测到不兼容配置时脚本退出并尽量撤回本次变更。
 
 ## 登记、批准、登录
-首次登记按 CLI 文档的 `aag enroll` 在目标设备上由本机管理员执行，使用一次性注册码，私下输入。不要把真注册码、设备凭据或实际域名放进源码/issue；登记之前动态查询默认拒绝。配置文件仅 `root:aag-lookup` 可读（目录 `0750`，`device.json` 为 `0640`）；低权限的 `agent` 不能读。
+首次登记按 CLI 文档执行 sudo /usr/local/libexec/aag register --origin https://你的域名 --device test-device；本机管理员私密输入中心已启用的可重复匹配码，并让主人核对完整指纹、批准信任。待审批时动态查询默认拒绝；完成登记后还需要单独的操作授权。不要把匹配码、设备凭据或实际域名放进源码/issue。旧 aag enroll 方法仅兼容使用。配置文件仅 `root:aag-lookup` 可读（目录 `0750`，`device.json` 为 `0640`）；低权限的 `agent` 不能读。
 
 1. Agent 使用自己的密钥向 Worker **发起经签名的申请**。你的控制手机登录管理页、核对 Agent、目标设备、动作和期限并批准。普通 SSH 公钥探测**不会自动触发审批或推送**。
 2. 使用标准 SSH，指定专用账户与密钥，**正常核对主机密钥**。下面的 `test-host` 为示例 SSH 主机别名，没有指向任何真实设备。
@@ -45,3 +45,5 @@ sudo bash install/linux.sh uninstall --admin '<自己的恢复账号>'
 - `bash scripts/sshd-test-docker.sh /absolute/path/to/production-aag`：需要**本地** Docker Engine。构建阶段从 Debian 安装测试依赖，运行阶段容器 `--network none` 只用 loopback，无主机端口映射，不挂 Docker socket；脚本和待测二进制只读挂载。临时容器内生成临时密钥/TLS 证书，跑真实 ssh/sshd、真实 UID 分离和生产版 Go helper，对照批准、拒绝、错误密钥、撤销、授权服务断线、禁止其他命令、回滚与卸载。只有测试 TLS 授权接口和 systemd 控制命令采用夹具，reload 向实际测试 sshd 发 HUP。它不代表真实 NAS 或生产 Workers 已验证。
 
 OpenSSH 选项依据：[sshd_config(5)](https://man.openbsd.org/sshd_config#AuthorizedKeysCommand)、[sshd(8) 公钥选项](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT)。
+
+如需升级已安装的旧版本，现有安装记录对二进制和配置做哈希检查，不要直接覆盖受管理二进制或手工放宽 SSH 限制；本版先验证全新测试机的安装和登记。卸载前应主动结束正在等待的 register 命令；卸载保留 root 私有凭据/待配对文件供所有者确认处理，并在中心停用对应身份。

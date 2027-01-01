@@ -1,0 +1,458 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes, generateKeyPairSync, sign } from "node:crypto";
+import { emulator, migrate, loginOwner, browser } from "./fixture.mjs";
+const O = "https://unit.example",
+  P = "/fixture-private-notifications",
+  path = "/admin/notifications";
+const random = () => randomBytes(24).toString("hex");
+const wait = async (fn) => {
+  for (let i = 0; i < 160; i++) {
+    if (await fn()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail("expected asynchronous action did not finish");
+};
+const json = (v) =>
+  new Response(JSON.stringify(v), {
+    headers: { "Content-Type": "application/json" },
+  });
+async function fixture(legacy, callback) {
+  const pw = random();
+  const mf = emulator(
+    pw,
+    {
+      ADMIN_PATH: { type: "text", value: P },
+      ...(legacy ? { BARK_DEVICE_KEY: { type: "text", value: legacy } } : {}),
+    },
+    callback,
+  );
+  try {
+    const db = await mf.getD1Database("DB");
+    await migrate(db);
+    const fetcher = mf.dispatchFetch.bind(mf);
+    const guest = browser(fetcher, O, null, P),
+      owner = browser(fetcher, O, await loginOwner(fetcher, O, pw, P), P);
+    return { mf, db, owner, guest, fetcher };
+  } catch (e) {
+    await mf.dispose();
+    throw e;
+  }
+}
+async function setupActor(owner, guest, suffix = "") {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+  const wire = Buffer.concat([
+    Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
+    raw,
+  ]).toString("base64");
+  assert.equal(
+    (
+      await owner("/admin/agent", {
+        id: "fixture-agent" + suffix,
+        pub: "ssh-ed25519 " + wire,
+      })
+    ).status,
+    201,
+  );
+  const device = "fixture-nas" + suffix;
+  const token = (await (await owner("/admin/device", { id: device })).json())
+    .token;
+  const credential = randomBytes(32).toString("base64url");
+  assert.equal(
+    (await guest("/api/enroll", { device, token, credential })).status,
+    200,
+  );
+  const challenge = await (
+    await guest("/api/challenge", {
+      agent: "fixture-agent" + suffix,
+      device,
+      action: "login",
+    })
+  ).json();
+  return {
+    wire,
+    credential,
+    token,
+    payload: {
+      id: challenge.id,
+      signature: sign(
+        null,
+        Buffer.from(challenge.message),
+        privateKey,
+      ).toString("base64"),
+    },
+  };
+}
+test("four write-only channels, owner+origin+CSRF, same-origin transport independent of hidden management location, accepted vs delivered", async () => {
+  const calls = [];
+  let mode = "ok";
+  const { mf, db, owner, guest, fetcher } = await fixture(null, async (req) => {
+    const url = new URL(req.url);
+    calls.push({ url, body: await req.text(), method: req.method });
+    if (mode === "redirect")
+      return new Response("", {
+        status: 302,
+        headers: { Location: "https://example.invalid/never" },
+      });
+    if (mode === "failure")
+      return json({ code: 999, message: "never-echo-provider-errors" });
+    return json(
+      url.hostname === "api.telegram.org"
+        ? { ok: true }
+        : url.hostname === "sctapi.ftqq.com"
+          ? { code: 0 }
+          : { code: 200 },
+    );
+  });
+  try {
+    const pk = {
+      bark: { key: random() },
+      telegram: { key: "123456789:" + random(), chat: "-100123456789" },
+      pushplus: { key: random() },
+      serverchan: { key: "SCT" + random() },
+    };
+    const list = async () => (await (await owner(path)).json()).channels;
+    const save = (provider, rev, op = "save", extra = {}) =>
+      owner(path, { provider, rev, op, ...extra });
+    const initial = await list();
+    assert.equal(initial.length, 4);
+    assert(initial.every((x) => !x.configured && !x.enabled));
+    assert.equal(calls.length, 0);
+    assert.equal((await guest(path)).status, 401);
+    assert.equal((await fetcher(O + "/console" + path)).status, 404);
+    const update = {
+      provider: "bark",
+      rev: 0,
+      op: "save",
+      credentials: pk.bark,
+      enabled: true,
+    };
+    assert.equal((await owner(path, update, { "X-AAG-CSRF": "" })).status, 403);
+    assert.equal(
+      (await owner(path, update, { Origin: "https://example.invalid" })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await owner(path, {
+          ...update,
+          credentials: { key: "https://example.invalid/secret" },
+        })
+      ).status,
+      400,
+    );
+    for (const [provider, credentials] of Object.entries(pk)) {
+      const res = await save(provider, 0, "save", {
+        enabled: true,
+        credentials,
+      });
+      assert.equal(res.status, 200);
+      assert(!JSON.stringify(await res.json()).includes(credentials.key));
+    }
+    const metadata = JSON.stringify(await list());
+    const raw = JSON.stringify(
+      (await db.prepare("SELECT * FROM notification_channels").all()).results,
+    );
+    const secretStrings = [
+      ...Object.values(pk).map((x) => x.key),
+      pk.telegram.chat,
+    ];
+    for (const k of secretStrings) {
+      assert(!metadata.includes(k));
+      assert(!raw.includes(k));
+    }
+    assert.equal(calls.length, 0, "config never sends");
+    assert.equal((await save("bark", 0, "clear")).status, 409);
+    const staleRace = await Promise.all([
+      save("bark", 1, "save", { enabled: true }),
+      save("bark", 1, "save", { enabled: true }),
+    ]);
+    assert.deepEqual(staleRace.map((r) => r.status).sort(), [200, 409]);
+    const a = await setupActor(owner, guest);
+    const bad = {
+      ...a.payload,
+      signature: Buffer.alloc(64).toString("base64"),
+    };
+    assert.equal((await guest("/api/request", bad)).status, 403);
+    assert.equal(calls.length, 0);
+    assert.equal((await guest("/api/request", a.payload)).status, 201);
+    assert.equal((await guest("/api/request", a.payload)).status, 200);
+    await wait(
+      async () =>
+        (
+          await db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM events WHERE detail='pending:accepted'",
+            )
+            .first()
+        ).n === 4,
+    );
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls.map((c) => c.url.hostname).sort(), [
+      "api.day.app",
+      "api.telegram.org",
+      "sctapi.ftqq.com",
+      "www.pushplus.plus",
+    ]);
+    for (const c of calls) {
+      assert.equal(c.method, "POST");
+      assert(!c.url.search);
+      assert(decodeURIComponent(c.body).includes("已收藏"));
+      for (const s of [
+        P,
+        O,
+        "fixture-nas",
+        "fixture-agent",
+        a.token,
+        a.wire,
+        a.credential,
+        a.payload.signature,
+      ])
+        assert(!c.body.includes(s) && !c.url.href.includes(s));
+    }
+    const bark = calls.find((x) => x.url.hostname === "api.day.app");
+    assert.equal(bark.url.pathname, "/push");
+    assert.equal(JSON.parse(bark.body).device_key, pk.bark.key);
+    const tg = calls.find((x) => x.url.hostname === "api.telegram.org");
+    assert.equal(tg.url.pathname, "/bot" + pk.telegram.key + "/sendMessage");
+    assert.equal(JSON.parse(tg.body).chat_id, pk.telegram.chat);
+    const sc = calls.find((x) => x.url.hostname === "sctapi.ftqq.com");
+    assert.equal(sc.url.pathname, "/" + pk.serverchan.key + ".send");
+    assert(new URLSearchParams(sc.body).get("title"));
+    assert.equal(
+      (
+        await (
+          await guest(
+            "/api/lookup",
+            { device: "fixture-nas", key: a.wire },
+            { Authorization: "Bearer " + a.credential },
+          )
+        ).json()
+      ).allowed,
+      false,
+      "notification never approves",
+    );
+    assert.equal(
+      (await save("bark", 2, "save", { enabled: false })).status,
+      200,
+    );
+    const test = await save("bark", 3, "test");
+    assert.deepEqual(await test.json(), { status: "accepted" });
+    assert.equal((await save("bark", 3, "test")).status, 429);
+    mode = "failure";
+    assert.deepEqual(await (await save("pushplus", 1, "test")).json(), {
+      status: "failed",
+    });
+    mode = "redirect";
+    assert.deepEqual(await (await save("serverchan", 1, "test")).json(), {
+      status: "failed",
+    });
+    assert(!calls.some((x) => x.url.host === "example.invalid"));
+    assert.equal(calls.length, 7);
+    assert.equal((await save("bark", 3, "clear")).status, 200);
+    assert.equal((await save("bark", 4, "test")).status, 409);
+    const events = JSON.stringify(
+      (await db.prepare("SELECT * FROM events WHERE kind='notification'").all())
+        .results,
+    );
+    assert(
+      events.includes("pending:accepted") &&
+        events.includes("test:failed") &&
+        events.includes("cleared"),
+    );
+    for (const s of [...secretStrings, "never-echo-provider-errors", P])
+      assert(!events.includes(s));
+  } finally {
+    await mf.dispose();
+  }
+});
+test("legacy Bark is one configurable channel; disabling or clearing it never silently reactivates the Worker Secret", async () => {
+  const calls = [],
+    key = random();
+  const { mf, db, owner } = await fixture(key, async (req) => {
+    calls.push(JSON.parse(await req.text()));
+    return json({ code: 200 });
+  });
+  try {
+    const bark = async () =>
+      (await (await owner(path)).json()).channels.find(
+        (c) => c.provider === "bark",
+      );
+    const mutate = (rev, op, extra = {}) =>
+      owner(path, { provider: "bark", op, rev, ...extra });
+    assert.deepEqual(await bark(), {
+      provider: "bark",
+      configured: true,
+      enabled: true,
+      source: "worker",
+      rev: 0,
+    });
+    assert.deepEqual(await (await mutate(0, "test")).json(), {
+      status: "accepted",
+    });
+    assert.equal(calls[0].device_key, key);
+    assert.equal((await mutate(0, "save", { enabled: false })).status, 200);
+    assert.equal((await bark()).enabled, false);
+    const newKey = random();
+    await mutate(1, "save", { enabled: true, credentials: { key: newKey } });
+    assert.equal((await bark()).source, "settings");
+    await db.prepare("UPDATE notification_throttles SET last_at=0").run();
+    assert.deepEqual(await (await mutate(2, "test")).json(), {
+      status: "accepted",
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].device_key, newKey);
+    await mutate(2, "clear");
+    assert.equal((await bark()).configured, false);
+    assert.equal((await mutate(3, "test")).status, 409);
+    assert.equal(calls.length, 2);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("distinct pending requests in the cooldown still appear to the owner; disabled channels do not send after cooldown", async () => {
+  const calls = [];
+  const { mf, db, owner, guest } = await fixture(null, async (req) => {
+    calls.push(new URL(req.url).hostname);
+    return json({ code: 200 });
+  });
+  try {
+    const start = await setupActor(owner, guest, "-off");
+    assert.equal((await guest("/api/request", start.payload)).status, 201);
+    const save = (rev, enabled, params = {}) =>
+      owner(path, {
+        provider: "pushplus",
+        rev,
+        op: "save",
+        enabled,
+        ...params,
+      });
+    await save(0, true, { credentials: { key: random() } });
+    const one = await setupActor(owner, guest, "-one");
+    const two = await setupActor(owner, guest, "-two");
+    await Promise.all(
+      [one, two].map(async (act) =>
+        assert.equal((await guest("/api/request", act.payload)).status, 201),
+      ),
+    );
+    await wait(
+      async () =>
+        (
+          await db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM events WHERE detail='pending:accepted'",
+            )
+            .first()
+        ).n === 1,
+    );
+    assert.equal(
+      (
+        await db
+          .prepare("SELECT count(*) AS n FROM grants WHERE state='pending'")
+          .first()
+      ).n,
+      3,
+    );
+    await save(1, false);
+    await db.prepare("UPDATE notification_throttles SET last_at=0").run();
+    const three = await setupActor(owner, guest, "-three");
+    assert.equal((await guest("/api/request", three.payload)).status, 201);
+    // Reload after another legitimate grant. Suppressed notifications do not change grant state.
+    const state = await (await owner("/admin/state")).json();
+    assert.equal(state.requests.filter((x) => x.state === "pending").length, 4);
+    await save(2, true);
+    const four = await setupActor(owner, guest, "-four");
+    assert.equal((await guest("/api/request", four.payload)).status, 201);
+    await wait(
+      async () =>
+        (
+          await db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM events WHERE detail='pending:accepted'",
+            )
+            .first()
+        ).n === 2,
+    );
+    assert.deepEqual(calls, ["www.pushplus.plus", "www.pushplus.plus"]);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("only a newly admitted matching-code device proposal can trigger one generic notification", async () => {
+  const calls = [];
+  const { mf, db, owner, guest } = await fixture(null, async (req) => {
+    calls.push({ host: new URL(req.url).hostname, body: await req.text() });
+    return json({ code: 200 });
+  });
+  try {
+    const key = random(),
+      code = random();
+    assert.equal(
+      (
+        await owner(path, {
+          provider: "bark",
+          rev: 0,
+          op: "save",
+          credentials: { key },
+          enabled: true,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await owner("/admin/pair-settings", { enabled: true, code })).status,
+      200,
+    );
+    const makeProof = () => {
+      const bytes = randomBytes(32);
+      bytes.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000)), 0);
+      return bytes.toString("base64url");
+    };
+    const proposed = {
+      device: "private-synthetic-name",
+      proof: makeProof(),
+      os: "linux",
+      arch: "amd64",
+    };
+    assert.equal(
+      (await guest("/api/pair/request", { ...proposed, code: random() }))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await db
+          .prepare("SELECT count(*) AS n FROM notification_throttles")
+          .first()
+      ).n,
+      0,
+    );
+    assert.equal(calls.length, 0);
+    const valid = await guest("/api/pair/request", { ...proposed, code });
+    assert.equal(valid.status, 201);
+    const { id } = await valid.json();
+    await wait(() => calls.length === 1);
+    assert.equal(calls[0].host, "api.day.app");
+    const body = JSON.parse(calls[0].body);
+    for (const forbidden of [proposed.device, proposed.proof, code, id, P, O])
+      assert(!JSON.stringify(body).includes(forbidden));
+    assert.equal(
+      (await guest("/api/pair/request", { ...proposed, code })).status,
+      200,
+    );
+    assert.equal(
+      (await owner("/admin/pair-decision", { id, decision: "deny" })).status,
+      200,
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(
+      (await db.prepare("SELECT count(*) AS n FROM devices").first()).n,
+      0,
+    );
+  } finally {
+    await mf.dispose();
+  }
+});

@@ -1,3 +1,19 @@
+import {
+  fifoStatements,
+  pairDecision,
+  pairPoll,
+  pairRequest,
+  pairSettings,
+  pairSettingsSQL,
+  pairStateSQL,
+} from "./pairing.mjs";
+import { pendingDeviceLimit } from "./limits.mjs";
+import { runMaintenance, removeDisabledDevice } from "./retention.mjs";
+import {
+  notificationSettings,
+  changeNotification,
+  notifyPending,
+} from "./notifications.mjs";
 import { home, ui, css } from "./ui.mjs";
 import {
   authRoute,
@@ -42,6 +58,53 @@ const security = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 };
+// A public listener deliberately reveals no project or authentication metadata.
+// The management location is a convenience/privacy setting, never a credential.
+const DEFAULT_ADMIN_PATH = "/console";
+const publicHome =
+  '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Welcome</title></head><body><h1>Welcome</h1></body></html>';
+const reservedAdminPaths = new Set(["/api", "/auth", "/admin", "/ui"]);
+const devicePaths = new Set([
+  "/api/pair/request",
+  "/api/pair/poll",
+  "/api/challenge",
+  "/api/request",
+  "/api/enroll",
+  "/api/lookup",
+  "/api/consume",
+  "/api/result",
+]);
+const authPaths = new Set([
+  "/auth/status",
+  "/auth/login",
+  "/auth/logout",
+  "/auth/logout-all",
+]);
+const managementPaths = new Set([
+  "/admin/notifications",
+  "/admin/state",
+  "/admin/agent",
+  "/admin/device",
+  "/admin/enable",
+  "/admin/decision",
+  "/admin/pair-decision",
+  "/admin/pair-settings",
+  "/admin/device-remove",
+]);
+function adminPath(env) {
+  if (env.ADMIN_PATH === undefined) return DEFAULT_ADMIN_PATH;
+  const value = env.ADMIN_PATH;
+  // Single ASCII path segment; no decoding, trimming, or fallback if invalid.
+  // An invalid custom setting never reopens the default URL.
+  if (
+    typeof value !== "string" ||
+    value.trim() !== value ||
+    !/^\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ||
+    reservedAdminPaths.has(value.toLowerCase())
+  )
+    return null;
+  return value;
+}
 const send = (v, status = 200) =>
   new Response(v == null ? null : JSON.stringify(v), {
     status,
@@ -164,31 +227,28 @@ async function body(req) {
     fail(400, "invalid JSON");
   }
 }
+function pageOffset(url, name) {
+  const values = url.searchParams.getAll(name);
+  if (!values.length) return 0;
+  if (values.length !== 1 || !/^[1-9][0-9]{0,5}$/.test(values[0]))
+    fail(400, "invalid page");
+  return (Number(values[0]) - 1) * 100;
+}
 const login =
   "SELECT 1 FROM grants l WHERE l.action='login' AND l.agent=g.agent AND l.device=g.device AND l.state='allowed' AND l.until>unixepoch() AND l.id=g.parent";
 const enabled =
   "EXISTS(SELECT 1 FROM agents a WHERE a.id=g.agent AND a.enabled=1) AND EXISTS(SELECT 1 FROM devices d WHERE d.id=g.device AND d.enabled=1 AND d.cred_hash IS NOT NULL)";
-async function notify(env, origin) {
-  if (!env.BARK_DEVICE_KEY) return;
-  const r = await fetch("https://api.day.app/push", {
-    method: "POST",
-    redirect: "error",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      device_key: env.BARK_DEVICE_KEY,
-      title: "Agent 授权请求",
-      body: "打开你的审批页核对请求。",
-      url: origin + "/",
-    }),
-    signal: AbortSignal.timeout(3500),
-  });
-  if (!r.ok) throw Error("notification unavailable");
-}
 async function route(req, env, ctx) {
   const url = new URL(req.url),
-    p = url.pathname,
+    requestPath = url.pathname,
     origin = url.origin,
     m = req.method;
+  const consolePath = adminPath(env);
+  const localPath =
+    consolePath &&
+    (requestPath === consolePath || requestPath.startsWith(consolePath + "/"))
+      ? requestPath.slice(consolePath.length)
+      : null;
   if (
     url.protocol !== "https:" &&
     !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
@@ -196,25 +256,42 @@ async function route(req, env, ctx) {
     fail(403, "HTTPS required");
   if (req.headers.has("Origin") && req.headers.get("Origin") !== origin)
     fail(403, "cross-origin request");
-  if (m === "GET" && p === "/") {
+  if ((m === "GET" || m === "HEAD") && requestPath === "/")
+    return str(m === "HEAD" ? null : publicHome, "text/html; charset=utf-8");
+  if (m === "GET" && (localPath === "" || localPath === "/")) {
     // css-render may create dynamic style elements only with this document's
     // fresh style nonce. No unsafe-inline or unsafe-eval, including scripts.
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
-    return new Response(home.replace("__AAG_STYLE_NONCE__", nonce), {
-      headers: {
-        ...security,
-        "Content-Security-Policy": security["Content-Security-Policy"].replace(
-          "style-src 'self'",
-          "style-src 'self' 'nonce-" + nonce + "'",
-        ),
-        "Content-Type": "text/html; charset=utf-8",
+    return new Response(
+      home
+        .replaceAll("__AAG_ADMIN_PATH__", consolePath)
+        .replace("__AAG_STYLE_NONCE__", nonce),
+      {
+        headers: {
+          ...security,
+          "Content-Security-Policy": security[
+            "Content-Security-Policy"
+          ].replace(
+            "style-src 'self'",
+            "style-src 'self' 'nonce-" + nonce + "'",
+          ),
+          "Content-Type": "text/html; charset=utf-8",
+        },
       },
-    });
+    );
   }
-  if (m === "GET" && p === "/ui.js")
+  if (m === "GET" && localPath === "/ui.js")
     return str(ui, "application/javascript; charset=utf-8");
-  if (m === "GET" && p === "/ui.css")
+  if (m === "GET" && localPath === "/ui.css")
     return str(css, "text/css; charset=utf-8");
+  const isOwnerRoute =
+    localPath !== null &&
+    (authPaths.has(localPath) || managementPaths.has(localPath));
+  const isDeviceRoute = m === "POST" && devicePaths.has(requestPath);
+  // Return the same generic response for unknown, old or disabled paths.
+  // Do not even touch the database before rejecting unknown public requests.
+  if (!isOwnerRoute && !isDeviceRoute) fail(404, "not found");
+  const p = isOwnerRoute ? localPath : requestPath;
   // Use a primary-consistent D1 session per request. Revocation must not depend on a replica or cache.
   const db = env.DB.withSession ? env.DB.withSession("first-primary") : env.DB;
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
@@ -223,29 +300,58 @@ async function route(req, env, ctx) {
     return authRoute(req, env, db, p, origin, { send, body });
   if (p.startsWith("/admin/")) {
     await requireOwner(req, env, db, origin, m !== "GET");
+    if (p === "/admin/notifications" && m === "GET")
+      return send(await notificationSettings(db, env));
     if (m === "GET" && p === "/admin/state") {
-      const [a, d, g, e] = await db.batch([
+      const cap = pendingDeviceLimit(env);
+      const before = await one(
+        "SELECT count(*) AS n FROM device_pairs WHERE state='pending' AND until>unixepoch()",
+      );
+      // A lowered runtime limit rolls only unapproved proposals, immediately
+      // when the owner refreshes, and on every new valid registration.
+      if (before.n > cap) await db.batch(fifoStatements(db, cap));
+      const [a, d, g, e, pairs, pairing, counts] = await db.batch([
         db.prepare("SELECT id,pub,enabled FROM agents ORDER BY id LIMIT 100"),
-        db.prepare(
-          "SELECT id,enabled,cred_hash IS NOT NULL AS enrolled FROM devices ORDER BY id LIMIT 100",
+        q(
+          "SELECT id,enabled,cred_hash IS NOT NULL AS enrolled FROM devices ORDER BY id LIMIT 100 OFFSET ?",
+          pageOffset(url, "devicePage"),
         ),
-        db.prepare(
-          `SELECT id,agent,device,action,state,created,until,result FROM grants ORDER BY created DESC, rowid DESC LIMIT 100`,
-        ),
+        db.prepare(`SELECT g.id,g.agent,g.device,g.action,g.state,g.created,g.until,g.result,
+          d.enabled AS device_enabled,d.cred_hash IS NOT NULL AS device_enrolled,a.enabled AS agent_enabled
+          FROM grants g JOIN devices d ON d.id=g.device JOIN agents a ON a.id=g.agent
+          ORDER BY g.created DESC,g.rowid DESC LIMIT 100`),
         db.prepare(
           "SELECT seq,at,kind,subject,detail FROM events ORDER BY seq DESC LIMIT 100",
         ),
+        q(pairStateSQL, pageOffset(url, "pairPage")),
+        db.prepare(pairSettingsSQL),
+        db.prepare(`SELECT (SELECT count(*) FROM devices) AS devices,
+          (SELECT count(*) FROM device_pairs) AS pairs,
+          (SELECT count(*) FROM device_pairs WHERE state='pending' AND until>unixepoch()) AS pendingPairs`),
       ]);
+      ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
       return send({
         agents: a.results,
         devices: d.results,
         requests: g.results,
         audit: e.results,
+        pairs: pairs.results,
+        pairing: {
+          enabled: !!pairing.results[0]?.enabled,
+          updated: pairing.results[0]?.updated ?? null,
+        },
+        counts: counts.results[0],
+        limits: { pendingDevices: cap },
         now: n(),
       });
     }
     if (m !== "POST") fail(405);
     const b = await body(req);
+    if (p === "/admin/pair-decision") return pairDecision(db, b, send);
+    if (p === "/admin/pair-settings") return pairSettings(db, b, send);
+    if (p === "/admin/device-remove") return removeDisabledDevice(db, b, send);
+    if (p === "/admin/notifications")
+      return send(await changeNotification(db, env, b));
     if (p === "/admin/agent") {
       const id = validName(b.id);
       const key = String(b.pub || "")
@@ -265,9 +371,12 @@ async function route(req, env, ctx) {
       const id = validName(b.id),
         token = random();
       const rr = await q(
-        `INSERT INTO devices(id,enroll_hash,enroll_until) VALUES(?,?,unixepoch()+600) ON CONFLICT(id) DO UPDATE SET enroll_hash=excluded.enroll_hash,enroll_until=excluded.enroll_until WHERE devices.cred_hash IS NULL AND devices.enabled=1`,
+        `INSERT INTO devices(id,enroll_hash,enroll_until) SELECT ?,?,unixepoch()+600
+         WHERE NOT EXISTS(SELECT 1 FROM device_pairs WHERE device=? AND state='approved' AND until>unixepoch())
+         ON CONFLICT(id) DO UPDATE SET enroll_hash=excluded.enroll_hash,enroll_until=excluded.enroll_until WHERE devices.cred_hash IS NULL AND devices.enabled=1`,
         id,
         await hash(token),
+        id,
       ).run();
       if (!rr.meta.changes) fail(409, "already registered or disabled");
       return send({ id, token, ttl: 600 }, 201);
@@ -316,6 +425,12 @@ async function route(req, env, ctx) {
   if (m !== "POST" || !p.startsWith("/api/")) fail(404);
   if (!adminConfigured(env)) fail(503, "authorization center locked");
   const b = await body(req);
+  if (p === "/api/pair/request")
+    return pairRequest(db, req, env, origin, b, send, () => {
+      ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
+      ctx.waitUntil(notifyPending(db, env).catch(() => {}));
+    });
+  if (p === "/api/pair/poll") return pairPoll(db, origin, b, send);
   if (p === "/api/challenge")
     return send(
       await mint(
@@ -378,8 +493,10 @@ async function route(req, env, ctx) {
     const ready = await one("SELECT id,state FROM grants WHERE id=?", id);
     if (!ready)
       fail(409, "already pending, rate limited, or login approval required");
-    if (r[1].meta.changes && env.BARK_DEVICE_KEY)
-      ctx.waitUntil(notify(env, origin).catch(() => {}));
+    if (r[1].meta.changes) {
+      ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
+      ctx.waitUntil(notifyPending(db, env).catch(() => {}));
+    }
     return send(ready, r[1].meta.changes ? 201 : 200);
   }
   if (p === "/api/enroll") {
@@ -450,16 +567,31 @@ async function route(req, env, ctx) {
   fail(404);
 }
 export default {
+  async scheduled(_controller, env, ctx) {
+    const db = env.DB.withSession
+      ? env.DB.withSession("first-primary")
+      : env.DB;
+    ctx.waitUntil(runMaintenance(db, env, true));
+  },
   async fetch(req, env, ctx) {
     try {
       return await route(req, env, ctx);
     } catch (err) {
       const known =
         Number.isInteger(err.code) && err.code >= 400 && err.code <= 599;
-      return send(
+      const resp = send(
         { error: known ? err.message : "service unavailable" },
         known ? err.code : 503,
       );
+      if (
+        known &&
+        err.code === 429 &&
+        Number.isInteger(err.retryAfter) &&
+        err.retryAfter >= 1 &&
+        err.retryAfter <= 900
+      )
+        resp.headers.set("Retry-After", String(err.retryAfter));
+      return resp;
     }
   },
 };

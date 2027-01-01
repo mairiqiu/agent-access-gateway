@@ -75,8 +75,8 @@ const ui = "/*!\n" + licenses.replaceAll("*/", "* /") + "\n*/\n" + bundled;
 const css = await readFile(resolve(out, "ui.css"), "utf8");
 if (
   !home.includes('id="app"') ||
-  !home.includes('href="/ui.css"') ||
-  !home.includes('src="/ui.js"')
+  !home.includes('href="__AAG_ADMIN_PATH__/ui.css"') ||
+  !home.includes('src="__AAG_ADMIN_PATH__/ui.js"')
 )
   throw Error("UI document must reference self-hosted JavaScript and CSS");
 if (!home.includes("</head>") || home.includes("__AAG_STYLE_NONCE__"))
