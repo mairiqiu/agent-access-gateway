@@ -1,5 +1,9 @@
 <script setup>
 import NotificationSettings from "./NotificationSettings.vue";
+import GatewayShell from "./vendor/soybean-layout/GatewayShell.vue";
+import ThemeDrawer from "./vendor/soybean-theme/ThemeDrawer.vue";
+import ThemeSchemaSwitch from "./vendor/soybean-theme/ThemeSchemaSwitch.vue";
+import { useSoybeanTheme } from "./vendor/soybean-theme/useSoybeanTheme.js";
 import { computed, h, onMounted, onBeforeUnmount, ref, shallowRef } from "vue";
 import {
   NConfigProvider,
@@ -20,21 +24,10 @@ import {
   dateZhCN,
 } from "naive-ui";
 
-const themeOverrides = {
-  common: {
-    primaryColor: "#335bd6",
-    primaryColorHover: "#456ee4",
-    primaryColorPressed: "#244abc",
-    primaryColorSuppl: "#456ee4",
-    borderRadius: "9px",
-    fontWeightStrong: "650",
-    errorColor: "#bd3737",
-    successColor: "#157756",
-    warningColor: "#b46a08",
-  },
-  Card: { borderRadius: "13px", paddingMedium: "22px" },
-  Button: { heightLarge: "44px" },
-};
+const themeState = useSoybeanTheme();
+const { theme, themeOverrides, mode, themeSettingsOpen, toggleMode } =
+  themeState;
+const mobileDrawerOpen = ref(false);
 
 const icons = {
   shield:
@@ -50,6 +43,8 @@ const icons = {
   logout: "M10 4H4v16h6m-1-8h12m-4-4 4 4-4 4",
   plus: "M12 5v14M5 12h14",
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Zm0 4v5l3 2",
+  settings:
+    "M10 3h4l.5 2.5 1.8 1.1 2.3-.9 2 3.5-1.8 1.6v2.4l1.8 1.6-2 3.5-2.3-.9-1.8 1.1L14 21h-4l-.5-2.5-1.8-1.1-2.3.9-2-3.5 1.8-1.6v-2.4L3.4 9.2l2-3.5 2.3.9 1.8-1.1L10 3Zm2 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
 };
 const glyph = (name) =>
   h(
@@ -109,28 +104,41 @@ const navItems = [
     description: "查看最近 100 条授权相关事件。",
   },
 ];
-const menuOptions = navItems.map((i) => ({
-  key: i.key,
-  label: () =>
-    h("span", { "data-testid": "nav-" + i.key, class: "nav-label" }, [
-      i.label,
-      i.key === "devices" && pendingPairCount.value
-        ? h(
-            "span",
-            {
-              class: "nav-pair-badge",
-              "aria-label": pendingPairCount.value + " 项设备信任待确认",
-            },
-            String(pendingPairCount.value),
-          )
-        : null,
-    ]),
-  icon: () => glyph(i.icon),
-}));
+const menuOptionsFor = (mobile) =>
+  navItems.map((i) => ({
+    key: i.key,
+    label: () =>
+      h(
+        "span",
+        {
+          "data-testid": (mobile ? "mobile-nav-" : "nav-") + i.key,
+          class: "nav-label",
+        },
+        [
+          i.label,
+          i.key === "devices" && pendingPairCount.value
+            ? h(
+                "span",
+                {
+                  class: "nav-pair-badge",
+                  "aria-label": pendingPairCount.value + " 项设备信任待确认",
+                },
+                String(pendingPairCount.value),
+              )
+            : null,
+        ],
+      ),
+    icon: () => glyph(i.icon),
+  }));
+const menuOptions = menuOptionsFor(false);
+const mobileMenuOptions = menuOptionsFor(true);
 const page = ref("approvals");
 const currentPage = computed(() => navItems.find((i) => i.key === page.value));
 function navigate(key) {
-  if (navItems.some((i) => i.key === key)) page.value = key;
+  if (navItems.some((i) => i.key === key)) {
+    page.value = key;
+    mobileDrawerOpen.value = false;
+  }
 }
 
 const authState = ref("checking");
@@ -305,6 +313,8 @@ function clearSession() {
   notice.value = "";
   password.value = "";
   page.value = "approvals";
+  mobileDrawerOpen.value = false;
+  themeSettingsOpen.value = false;
   actionOpen.value = false;
   plannedAction.value = null;
   actionError.value = "";
@@ -915,6 +925,7 @@ async function copyEnrollment() {
 
 <template>
   <NConfigProvider
+    :theme="theme"
     :theme-overrides="themeOverrides"
     :locale="zhCN"
     :date-locale="dateZhCN"
@@ -1021,58 +1032,80 @@ async function copyEnrollment() {
     </div>
 
     <div v-else class="app-shell" data-testid="dashboard">
-      <aside class="sidebar">
-        <div class="sidebar-brand">
-          <div class="brand-mark small">
-            <component :is="() => glyph('shield')" />
+      <GatewayShell v-model:drawer-open="mobileDrawerOpen">
+        <template #sider="{ collapsed, mobile }">
+          <div
+            :class="['sidebar', { 'sidebar-collapsed': collapsed && !mobile }]"
+          >
+            <div class="sidebar-brand">
+              <div class="brand-mark small">
+                <component :is="() => glyph('shield')" />
+              </div>
+              <div v-if="!collapsed || mobile">
+                <strong>Agent Access</strong><small>授权中心</small>
+              </div>
+            </div>
+            <div v-if="!collapsed || mobile" class="sidebar-label">工作台</div>
+            <NMenu
+              :options="mobile ? mobileMenuOptions : menuOptions"
+              :value="page"
+              :indent="16"
+              :collapsed="collapsed && !mobile"
+              :collapsed-width="64"
+              :collapsed-icon-size="22"
+              @update:value="navigate"
+            />
+            <div v-if="!collapsed || mobile" class="sidebar-footer">
+              <span class="indicator"></span><span>管理员会话</span>
+            </div>
           </div>
-          <div><strong>Agent Access</strong><small>授权中心</small></div>
-        </div>
-        <div class="sidebar-label">工作台</div>
-        <NMenu
-          :options="menuOptions"
-          :value="page"
-          :indent="16"
-          @update:value="navigate"
-        />
-        <div class="sidebar-footer">
-          <span class="indicator"></span><span>管理员会话</span>
-        </div>
-      </aside>
+        </template>
 
-      <div class="workspace">
-        <header class="topbar">
-          <div class="breadcrumb">
-            <strong>授权中心</strong><span>/</span>{{ currentPage.label }}
+        <template #header>
+          <div class="topbar">
+            <div class="breadcrumb">
+              <strong>授权中心</strong><span>/</span>{{ currentPage.label }}
+            </div>
+            <div class="header-actions">
+              <ThemeSchemaSwitch :theme-schema="mode" @switch="toggleMode" />
+              <NButton
+                quaternary
+                size="small"
+                data-testid="theme-settings"
+                aria-label="主题与界面设置"
+                @click="themeSettingsOpen = true"
+                ><template #icon
+                  ><component :is="() => glyph('settings')" /></template
+              ></NButton>
+              <NDivider vertical class="header-divider" />
+              <NButton
+                quaternary
+                size="small"
+                :loading="stateBusy"
+                @click="refresh"
+                data-testid="refresh"
+                aria-label="刷新"
+                ><template #icon
+                  ><component :is="() => glyph('refresh')" /></template
+                ><span class="wide-label">刷新</span></NButton
+              >
+              <NDivider vertical class="header-divider" />
+              <NButton
+                quaternary
+                size="small"
+                :loading="logoutBusy"
+                @click="logout"
+                data-testid="logout"
+                aria-label="退出登录"
+                ><template #icon
+                  ><component :is="() => glyph('logout')" /></template
+                ><span class="wide-label">退出</span></NButton
+              >
+            </div>
           </div>
-          <div class="header-actions">
-            <NButton
-              quaternary
-              size="small"
-              :loading="stateBusy"
-              @click="refresh"
-              data-testid="refresh"
-              aria-label="刷新"
-              ><template #icon
-                ><component :is="() => glyph('refresh')" /></template
-              ><span class="wide-label">刷新</span></NButton
-            >
-            <NDivider vertical />
-            <NButton
-              quaternary
-              size="small"
-              :loading="logoutBusy"
-              @click="logout"
-              data-testid="logout"
-              aria-label="退出登录"
-              ><template #icon
-                ><component :is="() => glyph('logout')" /></template
-              ><span class="wide-label">退出</span></NButton
-            >
-          </div>
-        </header>
+        </template>
 
-        <main class="content">
+        <div class="content">
           <div class="page-heading">
             <div>
               <p class="eyebrow">设备权限管理</p>
@@ -1779,32 +1812,9 @@ async function copyEnrollment() {
               <time>{{ formatTime(e.at) }}</time>
             </div>
           </NCard>
-        </main>
-      </div>
-
-      <nav class="mobile-nav" aria-label="主导航">
-        <NButton
-          v-for="item in navItems"
-          :key="item.key"
-          quaternary
-          :type="page === item.key ? 'primary' : 'default'"
-          :class="{ selected: page === item.key }"
-          :data-testid="'mobile-nav-' + item.key"
-          :aria-current="page === item.key ? 'page' : undefined"
-          @click="navigate(item.key)"
-          ><span class="mobile-nav-item"
-            ><component :is="() => glyph(item.icon)" /><span>{{
-              item.short
-            }}</span
-            ><span
-              v-if="item.key === 'devices' && pendingPairCount"
-              class="mobile-pair-badge"
-              :aria-label="pendingPairCount + ' 项设备信任待确认'"
-              >{{ pendingPairCount }}</span
-            ></span
-          ></NButton
-        >
-      </nav>
+        </div>
+      </GatewayShell>
+      <ThemeDrawer :controller="themeState" />
 
       <NModal
         v-model:show="actionOpen"

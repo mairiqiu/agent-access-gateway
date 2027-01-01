@@ -71,7 +71,21 @@ const licenses = await readFile(
   resolve(out, "third-party-licenses.md"),
   "utf8",
 );
-const ui = "/*!\n" + licenses.replaceAll("*/", "* /") + "\n*/\n" + bundled;
+// The pinned official Soybean Admin source is vendored rather than installed
+// as an npm package; retain its MIT notice in distributed JS assets too.
+const soybeanLicense = await readFile(
+  resolve(root, "web/vendor/soybean-layout/LICENSE"),
+  "utf8",
+);
+const ui =
+  "/*!\n" +
+  (
+    licenses +
+    "\n\nSoybean Admin v2.3.1 — vendored modules\n" +
+    soybeanLicense
+  ).replaceAll("*/", "* /") +
+  "\n*/\n" +
+  bundled;
 const css = await readFile(resolve(out, "ui.css"), "utf8");
 if (
   !home.includes('id="app"') ||

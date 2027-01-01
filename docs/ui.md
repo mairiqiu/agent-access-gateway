@@ -1,19 +1,23 @@
 # 管理端 UI（Vue 3 + Naive UI）
 
-管理页使用 Vue 3.5 与 Naive UI 2.45 的真实组件，不是静态模板截图或手写组件模拟。白色侧栏、顶栏、浅灰工作区与蓝色强调色参考 Soybean Admin 的中后台风格；手机端将五个主入口放到底部导航。默认是授权审批，分开待审批与历史许可；设备、Agent、通知和审计是独立页面。会显示权限边界、有效期、状态、加载/失败/空状态。审批、拒绝、撤销及启停身份/设备都有确认窗口，并在窗口中指出具体目标、能力以及撤销的边界。
+管理页采用真实 [Soybean Admin v2.3.1](https://github.com/soybeanjs/soybean-admin/releases/tag/v2.3.1) 的核心模块（MIT；固定上游 commit `af8c2d7a8474920a502bfd9a4aa481fb98790b61`）与 Vue 3.5、Naive UI 2.45。不是自行模仿模板外观：官方 AdminLayout 的布局组件、CSS module、类型与共享逻辑保留；BaseLayout 与官方主题抽屉、外观设置、配色算法等模块只做适配，移除与授权台无关的演示登录、账号、菜单、路由及其他模块。各上游来源、差异与许可见 [布局说明](../web/vendor/soybean-layout/UPSTREAM.md) 和 [主题说明](../web/vendor/soybean-theme/PROVENANCE.md)。上游升级时应重新核验这些固定模块和实际构建，不盲目引入完整演示项目。
+
+桌面侧栏可折叠；手机端点击左上角按钮打开左侧 Naive UI 模态抽屉，点击遮罩、关闭按钮或 Escape 关闭，选择菜单自动关闭并恢复焦点。支持浅色、深色、跟随系统、主题强调色与边角调整，点击顶栏设置展开外观抽屉；仅保存经校验的外观偏好在本浏览器。不会把账号、密码、设备或权限存入浏览器偏好。
+
+默认是授权审批，分开待审批与历史许可；设备、Agent、通知和审计是独立页面。会显示权限边界、有效期、状态、加载/失败/空状态。审批、拒绝、撤销及启停身份/设备都有确认窗口，并在窗口中指出具体目标、能力以及撤销的边界。
 
 ## 使用和边界
 
 - 登录仍只输入你在 Cloudflare Worker 面板设置的 `ADMIN_PASSWORD`。未配置时锁定，不提供注册或修改密码。公开根路径仅显示 Welcome，管理 UI 默认 /console；可在 Worker 面板设置私有 ADMIN_PATH，不能以此替代密码。旧管理地址不重定向。
-- 不把管理员 Cookie 或 CSRF 写进 LocalStorage/SessionStorage；继续使用服务端会话与同源请求。设备信任页匹配码不回显、不存浏览器，不拼入 CLI 命令；待审批身份展示公开指纹，需核对后确认。已批准等待领取与已登记设备独立展示。旧一次性注册码仅明确兼容入口短时展示。
+- 仅在 LocalStorage 中保存限定的外观偏好，不把管理员 Cookie 或 CSRF 写进 LocalStorage/SessionStorage；继续使用服务端会话与同源请求。设备信任页匹配码不回显、不存浏览器，不拼入 CLI 命令；待审批身份展示公开指纹，需核对后确认。已批准等待领取与已登记设备独立展示。旧一次性注册码仅明确兼容入口短时展示。
 - 新界面沿用现有 Worker/D1 接口、设备 CLI 签名申请及 OpenSSH 端策略。预览中的设备、用户、审批均使用测试夹具数据，不会进入生产。
-- **权限不因换界面而扩大。** v0.1 仍只提供已批准的固定 SSH 状态查询；另行批准的 root-status 仍是本机执行器固定 `/usr/bin/id -u` 示范。没有任意远程 shell、无密码 sudo、ADB 或 Cloud Phone 的全部操作授权。
+- **权限不因换界面而扩大。** 当前仍只提供已批准的固定 SSH 状态查询；另行批准的 root-status 仍是本机执行器固定 `/usr/bin/id -u` 示范。没有任意远程 shell、无密码 sudo、ADB 或 Cloud Phone 的全部操作授权。
 
 ## 构建与 CSP
 
-`npm run build:ui` 使用 Vite 预编译 Vue 模板并树摇 Naive UI 组件，输出本地 JavaScript 和 CSS，再生成 `worker/ui.generated.mjs`。Worker 仅在管理前缀下提供同源的 `/ui.js`、`/ui.css` 和 HTML；没有第三方 CDN、远程字体、外部统计脚本；JavaScript 产物附带 Vite 收集的实际打包依赖许可声明。生成产物不提交，每次 GitHub Actions 从锁定版本的依赖构建。普通部署保留原来 ADMIN_PASSWORD Secret，通知设置使用增量数据库迁移，不会重建原有数据。
+`npm run build:ui` 使用 Vite 预编译 Vue 模板并树摇 Naive UI 组件，输出本地 JavaScript 和 CSS；官方模板的 UnoCSS 工具样式仅保留该布局实际使用的已生成子集、调色库使用上游固定版本的 colord，再生成 `worker/ui.generated.mjs`。Worker 仅在管理前缀下提供同源的 `/ui.js`、`/ui.css` 和 HTML；没有第三方 CDN、远程字体、外部统计脚本；JavaScript 产物附带 Vite 收集的实际打包依赖许可声明与 vendored Soybean Admin MIT 原文。TypeScript 与调色库由锁文件固定，生产构建不联网加载任何资源。生成产物不提交，每次 GitHub Actions 从锁定版本的依赖构建。普通部署保留原来 ADMIN_PASSWORD Secret，通知设置使用增量数据库迁移，不会重建原有数据。
 
-Naive UI 的 CSS-render 会动态生成 style 元素。为避免弱化 CSP，每次返回 HTML 时 Worker 生成独立的随机 **样式 nonce**；构建工具只对锁定依赖中唯一、已核对的 style 创建辅助函数附加这个 nonce，依赖升级造成结构不匹配则直接构建失败。script-src 仍为 self，CSP **没有 unsafe-inline 或 unsafe-eval**。API 响应也继续使用原安全头。
+Naive UI 的 CSS-render 会动态生成 style 元素。为避免弱化 CSP，每次返回 HTML 时 Worker 生成独立的随机 **样式 nonce**；构建工具只对锁定依赖中唯一、已核对的 style 创建辅助函数附加这个 nonce，依赖升级造成结构不匹配则直接构建失败。外观设置写入经过严格 HEX/数值校验的主题参数时，同样只使用当前文档的样式 nonce。script-src 仍为 self，CSP **没有 unsafe-inline 或 unsafe-eval**。API 响应也继续使用原安全头。
 
 ## 开发者验证
 
@@ -26,7 +30,7 @@ npx playwright-core install chromium
 AAG_E2E_BIN="$PWD/bin/aag-fixture" npm run test:browser
 ```
 
-也可用 `AAG_BROWSER=/path/to/chromium` 指向本地测试浏览器。`AAG_SCREENSHOTS=/absolute/test/output/path` 可保存仅含合成数据的截图。默认和自定义管理路径的浏览器验收全部连接本地回环 Worker + 各自临时 D1 和一次性密钥，验证公开首页不暴露管理路由，不登录生产域名。禁外部请求、检测 JS/CSP 控制台错误、检查手机视口不横向溢出。在 CI 中和实际 SSH 容器测试一起运行。
+也可用 `AAG_BROWSER=/path/to/chromium` 指向本地测试浏览器。`AAG_SCREENSHOTS=/absolute/test/output/path` 可保存仅含合成数据的截图。默认和自定义管理路径的浏览器验收全部连接本地回环 Worker + 各自临时 D1 和一次性密钥，验证公开首页不暴露管理路由，不登录生产域名。禁外部请求、检测 JS/CSP 控制台错误、检查 320px/390px 手机视口不横向溢出、左抽屉遮罩、键盘焦点、自动关闭、桌面折叠和实际深/浅/跟随系统主题、重载持久化。在 CI 中和实际 SSH 容器测试一起运行。
 
 ## 后续可扩展，不在本次发布承诺中
 
