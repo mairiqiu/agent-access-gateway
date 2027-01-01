@@ -6,6 +6,7 @@
 | 两次并发领取同一特权许可 | D1 原子变更；一方领取成功、另一方无任务，通过 |
 | 真实 OpenSSH 密钥 + Go 二进制申请 → D1 → owner 批准 → 设备 lookup → 撤销 | 同一云机回环网络、临时 fixture 身份，通过；未连接任何真实 NAS、VPS |
 | 单次特权执行器 | Linux 用户命名空间中的 root，以临时本地凭据运行固定 /usr/bin/id -u，第二次领取无任务 |
+| 管理密码与独立会话 | 实际 workerd+D1：无密码锁定且无注册入口、登录后随机 key 原子产生、密码变更使旧会话失效、旧 Bearer 拒绝、CSRF、会话过期和退出、限流。真实托管 Worker 待线上验收。 |
 | Go 测试、race/vet、各目标构建 | Linux x64 跑测试；Linux、Windows、macOS × amd64/arm64 编译；非 Linux 平台未实机运行 |
 | 安装计划、OpenSSH 策略 | plan 不改系统；真实 sshd -t/-T 检验专用户权限和不同来源下恢复账户配置不变 |
 | 真 SSH 客户端→多 UID sshd 握手、安装回退、卸载 | 已提供 GitHub Actions Docker 测试。首轮云端开发环境没有 Docker，**本地没有验证此项**。请以当前提交 CI 结果为准；Docker 测试使用本地模拟授权回复、生产二进制及真实 sshd |

@@ -11,7 +11,13 @@
 | /api/consume | 设备 Bearer | {device,action:"root-status"}；返回 {id} 或空 204，一笔许可只能领取一次 |
 | /api/result | 设备 Bearer | {device,id,success}；只上报布尔结果，不发送命令输出 |
 
-管理接口均需单独的 `Authorization: Bearer <OWNER_TOKEN>`。GET /admin/state 返回最近请求、设备、公钥和审计；POST /admin/agent、/admin/device、/admin/enable、/admin/decision 分别负责登记、注册、停用及批准/拒绝/撤销。前端为可读实例。注册令牌不进入 URL/审计。
+管理认证与设备 Bearer 完全分离：
+- GET /auth/status 返回 `{configured,authenticated,csrf?}`；仅会话有效时返回 CSRF 值。缺少合格的 `ADMIN_PASSWORD` Worker Secret 时锁定，无注册或初始化接口。
+- POST /auth/login 输入 `{password}`，必须同源且密码匹配 Worker Secret，返回 `{ok:true,csrf}` 和 12h `__Host-aag` HttpOnly/Secure/SameSite=Strict Cookie。首次成功登录原子生成内部独立随机 key；D1 不保存所选密码。浏览器刷新可通过 status 恢复会话。
+- POST /auth/logout 撤销当前会话；POST /auth/logout-all 撤销全部管理员会话。需 Cookie、同源 Origin 头和 `X-AAG-CSRF` 等于当前会话 CSRF 值。所有管理 POST 同样要求三者；管理 GET 只接受有效 Cookie。服务端只存会话摘要和私有代际标签，新密码对应的标签与旧会话不符，切勿复用旧密码。
+- 登录限制每来源每 5 分钟最多 8 次、全站最多 40 次；错误及限流不记录原密码。
+
+GET /admin/state 返回最近请求、设备、公钥和审计；POST /admin/agent、/admin/device、/admin/enable、/admin/decision 分别负责登记、注册、停用及批准/拒绝/撤销。前端为可读实例。注册令牌不进入 URL/审计。
 
 签名消息完全等于 JavaScript `JSON.stringify(["aag/1", origin, id, agent, device, action, exp])`。请求者必须独立校验 origin、设备、身份、动作和有效期，不为任意服务端文本签名。使用独立 Agent 密钥，不使用个人日常密钥。挑战为服务端 HMAC 认证的无状态随机令牌；完整性/签名使用现有 Web Crypto 和 Go 库，不实现密码算法。
 

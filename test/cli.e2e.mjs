@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { emulator } from "./fixture.mjs";
+import { emulator, migrate, loginOwner, browser } from "./fixture.mjs";
 const cli = process.env.AAG_E2E_BIN;
 function run(prog, args, env = {}, input = "") {
   return new Promise((res, rej) => {
@@ -28,23 +28,15 @@ test("real Go CLI ↔ Worker ↔ D1 round trip: enroll, sign, reject, allow, rev
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aag-cli-test-"));
   const env = { AAG_FIXTURE_CONFIG: path.join(dir, "device.json") },
     owner = randomBytes(32).toString("base64url");
-  const mf = emulator(owner, randomBytes(32).toString("base64url"));
+  const mf = emulator(owner);
   try {
     const origin = (await mf.ready).origin,
       db = await mf.getD1Database("DB");
-    for (const s of (await fs.readFile("migrations/0001_create.sql", "utf8"))
-      .trim()
-      .split(/;\s*\n(?=(?:CREATE|PRAGMA) )/))
-      await db.prepare(s).run();
+    await migrate(db);
+    const ownerSession = await loginOwner(fetch, origin, owner);
+    const ownerBrowser = browser(fetch, origin, ownerSession);
     const admin = async (p, b) => {
-      const r = await fetch(origin + "/admin/" + p, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + owner,
-        },
-        body: JSON.stringify(b),
-      });
+      const r = await ownerBrowser("/admin/" + p, b);
       assert(r.ok, "owner request " + r.status);
       return r.json();
     };

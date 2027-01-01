@@ -64,7 +64,10 @@ CFG
 /usr/sbin/sshd -E "$w/sshd.log"
 awk '{print "[127.0.0.1]:2222 " $1" "$2}' "$w/host.pub" > "$w/known_hosts"
 SSH=(ssh -F /dev/null -p 2222 -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o ConnectionAttempts=1 -o ConnectTimeout=4 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts")
-owner(){ "${SSH[@]}" -i "$w/owner" fixture-owner@127.0.0.1 'printf owner'; }
+# Keep independent source IPs for recovery login and deliberately rejected
+# probes. OpenSSH 10 default source penalties must remain active; repeated
+# deliberate failures on one fixture client must not mask later assertions.
+owner(){ "${SSH[@]}" -b 127.0.0.2 -i "$w/owner" fixture-owner@127.0.0.1 'printf owner'; }
 deny(){ if "$@" >"$w/denied.out" 2>&1; then echo 'Expected denial.' >&2; exit 1; fi; }
 step original-owner-login
 [[ $(owner) == owner ]]
@@ -138,7 +141,8 @@ for i in {1..60}; do [[ ! -e $w/ready ]] || break; sleep .05; done
 # A preexisting static key file may not bypass the online gate.
 install -d -m 0755 /var/empty/aag-agent/.ssh
 install -m 0644 "$w/wrong.pub" /var/empty/aag-agent/.ssh/authorized_keys
-connect(){ "${SSH[@]}" -i "$w/$1" agent@127.0.0.1 "${2:-status}"; }
+next_probe=2
+connect(){ next_probe=$((next_probe+1)); "${SSH[@]}" -b "127.0.0.$next_probe" -i "$w/$1" agent@127.0.0.1 "${2:-status}"; }
 step login-denied-before-approval
 deny connect allowed status
 touch "$w/approved"

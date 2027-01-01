@@ -13,13 +13,6 @@ if (
   env.CLOUDFLARE_D1_DATABASE_ID === cfg.d1_databases[0].database_id
 )
   throw Error("invalid D1 database ID");
-if (
-  [env.AAG_OWNER, env.AAG_CHALLENGE].some((s) => !s || s.length < 43) ||
-  env.AAG_OWNER === env.AAG_CHALLENGE
-)
-  throw Error(
-    "supply two independent random secrets (32 bytes each, base64url encoded)",
-  );
 cfg.d1_databases[0].database_id = env.CLOUDFLARE_D1_DATABASE_ID;
 writeFileSync("wrangler.deploy.json", JSON.stringify(cfg, null, 2), {
   mode: 0o600,

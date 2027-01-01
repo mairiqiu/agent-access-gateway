@@ -1,22 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { readFile } from "node:fs/promises";
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
-import { emulator } from "./fixture.mjs";
+import { emulator, migrate, loginOwner, browser } from "./fixture.mjs";
 const rand = () => randomBytes(32).toString("base64url"),
   ORIGIN = "https://fixture.example";
 async function harness() {
   const owner = rand();
-  const mf = emulator(owner, rand());
+  const mf = emulator(owner);
   try {
     const db = await mf.getD1Database("DB");
-    const sql = await readFile("migrations/0001_create.sql", "utf8");
-    const ddl = sql
-      .trim()
-      .split(/;\s*\n(?=(?:CREATE|PRAGMA) )/)
-      .filter(Boolean);
-    for (const s of ddl) await db.prepare(s).run();
+    await migrate(db);
+    const ownerSession = await loginOwner(
+      mf.dispatchFetch.bind(mf),
+      ORIGIN,
+      owner,
+    );
+    const ownerBrowser = browser(
+      mf.dispatchFetch.bind(mf),
+      ORIGIN,
+      ownerSession,
+    );
     const post = async (p, b, token, more = {}) => {
       const r = await mf.dispatchFetch(ORIGIN + p, {
         method: "POST",
@@ -29,7 +33,10 @@ async function harness() {
       });
       return [r.status, r.status === 204 ? null : await r.json()];
     };
-    const admin = (p, b) => post("/admin/" + p, b, owner);
+    const admin = async (p, b) => {
+      const r = await ownerBrowser("/admin/" + p, b);
+      return [r.status, await r.json()];
+    };
     const newKey = () => {
       const kp = generateKeyPairSync("ed25519");
       const raw = Buffer.from(
@@ -92,6 +99,8 @@ async function harness() {
       post("/api/lookup", { device: dev.device, key }, cred);
     return {
       owner,
+      ownerSession,
+      ownerBrowser,
       mf,
       db,
       post,
@@ -131,13 +140,12 @@ test("authenticated request → owner decision → direct device lookup; one-sho
     assert.equal(limit.status, 401);
     assert.equal(
       (
-        await post(
+        await t.ownerBrowser(
           "/admin/enable",
           { kind: "agent", id: "alpha", enabled: false },
-          t.owner,
           { Origin: "https://other.example" },
         )
-      )[0],
+      ).status,
       403,
     );
     assert.equal((await lookup(first))[1].allowed, false);
@@ -240,11 +248,7 @@ test("authenticated request → owner decision → direct device lookup; one-sho
     assert.equal((await lookup(second, b.wire))[1].allowed, false);
     await admin("enable", { id: "beta", kind: "agent", enabled: true });
     assert.equal((await lookup(second, b.wire))[1].allowed, false);
-    const state = await (
-      await mf.dispatchFetch(ORIGIN + "/admin/state", {
-        headers: { Authorization: "Bearer " + t.owner },
-      })
-    ).json();
+    const state = await (await t.ownerBrowser("/admin/state")).json();
     assert(state.audit.some((x) => x.detail === "consumed/ok"));
     assert(!JSON.stringify(state).includes(first.credential));
     const home = await mf.dispatchFetch(ORIGIN + "/");

@@ -1,4 +1,10 @@
 import { home, ui, css } from "./ui.mjs";
+import {
+  authRoute,
+  requireOwner,
+  challengeKey,
+  adminConfigured,
+} from "./auth.mjs";
 const E = new TextEncoder(),
   D = new TextDecoder(),
   n = () => Math.floor(Date.now() / 1000);
@@ -20,13 +26,6 @@ function unurl(s) {
 const random = (len = 32) => url64(crypto.getRandomValues(new Uint8Array(len)));
 function fail(code, msg = "request rejected") {
   throw Object.assign(new Error(msg), { code });
-}
-function same(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length)
-    return false;
-  let x = 0;
-  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return x === 0;
 }
 function validName(s) {
   if (typeof s !== "string" || !nameRE.test(s)) fail(400, "invalid identifier");
@@ -78,23 +77,21 @@ function eqSig(s) {
     fail(400, "invalid signature");
   return dec(s);
 }
-async function macKey(env) {
-  if (!env.CHALLENGE_KEY || env.CHALLENGE_KEY.length < 43)
-    fail(503, "challenge service not configured");
+async function macKey(db) {
   return crypto.subtle.importKey(
     "raw",
-    E.encode(env.CHALLENGE_KEY),
+    E.encode(await challengeKey(db)),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"],
   );
 }
-async function mint(env, origin, a, d, k) {
+async function mint(db, origin, a, d, k) {
   const exp = n() + 90;
   const p = url64(
     E.encode(JSON.stringify([1, origin, a, d, k, exp, random(16)])),
   );
-  const sig = await crypto.subtle.sign("HMAC", await macKey(env), E.encode(p));
+  const sig = await crypto.subtle.sign("HMAC", await macKey(db), E.encode(p));
   const id = p + "." + url64(sig);
   return {
     id,
@@ -102,14 +99,14 @@ async function mint(env, origin, a, d, k) {
     message: JSON.stringify(["aag/1", origin, id, a, d, k, exp]),
   };
 }
-async function parse(env, origin, id) {
+async function parse(db, origin, id) {
   if (typeof id !== "string" || id.length > 1500) fail(400);
   const parts = id.split(".");
   if (
     parts.length !== 2 ||
     !(await crypto.subtle.verify(
       "HMAC",
-      await macKey(env),
+      await macKey(db),
       unurl(parts[1]),
       E.encode(parts[0]),
     ))
@@ -208,10 +205,10 @@ async function route(req, env, ctx) {
   const db = env.DB.withSession ? env.DB.withSession("first-primary") : env.DB;
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
   const one = (sql, ...args) => q(sql, ...args).first();
+  if (p.startsWith("/auth/"))
+    return authRoute(req, env, db, p, origin, { send, body });
   if (p.startsWith("/admin/")) {
-    if (!env.OWNER_TOKEN || env.OWNER_TOKEN.length < 43)
-      fail(503, "owner not configured");
-    if (!same(await hash(bearer(req)), await hash(env.OWNER_TOKEN))) fail(401);
+    await requireOwner(req, env, db, origin, m !== "GET");
     if (m === "GET" && p === "/admin/state") {
       const [a, d, g, e] = await db.batch([
         db.prepare("SELECT id,pub,enabled FROM agents ORDER BY id LIMIT 100"),
@@ -303,11 +300,12 @@ async function route(req, env, ctx) {
     fail(404);
   }
   if (m !== "POST" || !p.startsWith("/api/")) fail(404);
+  if (!adminConfigured(env)) fail(503, "authorization center locked");
   const b = await body(req);
   if (p === "/api/challenge")
     return send(
       await mint(
-        env,
+        db,
         origin,
         validName(b.agent),
         validName(b.device),
@@ -315,7 +313,7 @@ async function route(req, env, ctx) {
       ),
     );
   if (p === "/api/request") {
-    const { a, d, k, msg } = await parse(env, origin, b.id);
+    const { a, d, k, msg } = await parse(db, origin, b.id);
     const sig = eqSig(b.signature);
     const row = await one(
       "SELECT a.pub FROM agents a,devices d WHERE a.id=? AND d.id=? AND a.enabled=1 AND d.enabled=1 AND d.cred_hash IS NOT NULL",
