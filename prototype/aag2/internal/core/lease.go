@@ -127,21 +127,27 @@ func (c HTTPChecker) Check(ctx context.Context, l Lease) error {
 	if e := l.Validate(time.Now()); e != nil {
 		return e
 	}
-	u, e := url.Parse(c.Origin)
-	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || c.Client == nil {
-		return errors.New("invalid HTTPS control endpoint")
-	}
 	nonce, e := RandomID()
 	if e != nil {
 		return e
 	}
-	data, _ := json.Marshal(Challenge{l.ID, nonce})
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, c.Origin+"/v2/fixture/check", bytes.NewReader(data))
+	var p SignedPermit
+	if e = c.post(ctx, "/v2/fixture/check", Challenge{l.ID, nonce}, &p); e != nil {
+		return e
+	}
+	return Verify(c.PublicKey, p, l, nonce, time.Now())
+}
+func (c HTTPChecker) post(ctx context.Context, endpoint string, ch Challenge, result any) error {
+	u, e := url.Parse(c.Origin)
+	if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || c.Client == nil {
+		return errors.New("invalid HTTPS control endpoint")
+	}
+	data, _ := json.Marshal(ch)
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, c.Origin+endpoint, bytes.NewReader(data))
 	if e != nil {
 		return e
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// A request must never be forwarded to a different origin.
 	client := *c.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, e := client.Do(req)
@@ -156,9 +162,8 @@ func (c HTTPChecker) Check(ctx context.Context, l Lease) error {
 	if e != nil || len(b) > 16384 {
 		return errors.New("invalid permit length")
 	}
-	var p SignedPermit
-	if e = json.Unmarshal(b, &p); e != nil {
+	if e = json.Unmarshal(b, result); e != nil {
 		return errors.New("invalid permit body")
 	}
-	return Verify(c.PublicKey, p, l, nonce, time.Now())
+	return nil
 }

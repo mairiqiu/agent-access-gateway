@@ -56,6 +56,13 @@ func entry(args []string) error {
 			return errors.New("demo --fixture required")
 		}
 		return demo()
+	case "daemon":
+		if len(args) != 3 || args[1] != "--fixture" {
+			return errors.New("daemon supports only the isolated fixture configuration")
+		}
+		return runDaemonFixture(args[2])
+	case "_ssh_fixture_bridge":
+		return bridgeFixture(args[1:])
 	case "_session":
 		if len(args) != 2 {
 			return errors.New("internal fixture session expects a config")
@@ -119,8 +126,9 @@ func doctor() error {
 }
 
 type memoryStore struct {
-	mu     sync.Mutex
-	leases map[string]core.Lease
+	mu         sync.Mutex
+	leases     map[string]core.Lease
+	operations map[string]core.Operation
 }
 
 func (s *memoryStore) Get(_ context.Context, id string) (core.Lease, bool, error) {
@@ -145,9 +153,9 @@ func newController() (*fixtureController, error) {
 	if e != nil {
 		return nil, e
 	}
-	store := &memoryStore{leases: map[string]core.Lease{}}
+	store := &memoryStore{leases: map[string]core.Lease{}, operations: map[string]core.Operation{}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/v2/fixture/check" {
+		if r.Method != "POST" || (r.URL.Path != "/v2/fixture/check" && r.URL.Path != "/v2/fixture/consume") {
 			http.NotFound(w, r)
 			return
 		}
@@ -162,6 +170,16 @@ func newController() (*fixtureController, error) {
 			http.Error(w, "invalid", 400)
 			return
 		}
+		if r.URL.Path == "/v2/fixture/consume" {
+			op, ok, _ := store.Take(r.Context(), ch.ID)
+			if !ok {
+				http.Error(w, "denied", 403)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(core.SignOperation(priv, op, ch.Nonce))
+			return
+		}
 		lease, ok, _ := store.Get(r.Context(), ch.ID)
 		if !ok || lease.Validate(time.Now()) != nil {
 			http.Error(w, "denied", 403)
@@ -171,6 +189,21 @@ func newController() (*fixtureController, error) {
 		_ = json.NewEncoder(w).Encode(core.Sign(priv, lease, ch.Nonce))
 	}))
 	return &fixtureController{store, server, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), pub, false}, nil
+}
+func (s *memoryStore) Take(_ context.Context, id string) (core.Operation, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.operations[id]
+	if !ok || o.Validate(time.Now()) != nil {
+		return o, false, nil
+	}
+	delete(s.operations, id)
+	return o, true, nil
+}
+func (s *memoryStore) approveOperation(o core.Operation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.operations[o.ID] = o
 }
 func (c *fixtureController) close() {
 	if !c.closed {
@@ -192,10 +225,10 @@ func (c *fixtureController) lease(agent, dir string, mode core.Mode, ttl time.Du
 	}
 	return l, nil
 }
-func checker(c sessionConfig) (core.Checker, error) {
+func checker(c sessionConfig) (core.HTTPChecker, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(c.CA) {
-		return nil, errors.New("no trusted controller CA")
+		return core.HTTPChecker{}, errors.New("no trusted controller CA")
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	return core.HTTPChecker{Origin: c.Origin, PublicKey: ed25519.PublicKey(c.PublicKey), Client: &http.Client{Transport: transport, Timeout: 700 * time.Millisecond}}, nil
@@ -426,6 +459,10 @@ func demo() (ret error) {
 		return e
 	}
 	defer controller.close()
+	if e = fixtureOperationDemo(f, controller); e != nil {
+		return e
+	}
+
 	test := func(label, agent, dir string, mode core.Mode, approved bool, script, want string, trigger func(core.Lease)) error {
 		lease, e := controller.lease(agent, dir, mode, 45*time.Second, approved)
 		if e != nil {
@@ -495,7 +532,67 @@ echo "uid=1000; no directory grant, no host socket, no route"`, filepath.Join(f,
 	if e = test("controller loss terminates session", "alpha", "docs", core.ReadOnly, true, hold, "session revoked or expired; cgroup empty", func(core.Lease) { controller.close() }); e != nil {
 		return e
 	}
+	fmt.Println("ALL REAL OCI FIXTURE CASES PASSED")
+	if os.Getenv("AAG2_SSH_FIXTURE") == "1" {
+		sshController, e := newController()
+		if e != nil {
+			return e
+		}
+		defer sshController.close()
+		if e = sshFixtureDemo(f, sshController); e != nil {
+			return e
+		}
+		fmt.Println("ALL REAL SSH FIXTURE CASES PASSED")
+	}
 	complete = true
-	fmt.Println("\nALL REAL OCI FIXTURE CASES PASSED")
+
+	return nil
+}
+
+func fixtureOperationDemo(root string, c *fixtureController) error {
+	if e := fixtureDir(root); e != nil {
+		return e
+	}
+	check, e := checker(sessionConfig{Origin: c.server.URL, PublicKey: c.pub, CA: c.ca})
+	if e != nil {
+		return e
+	}
+	id, e := core.RandomID()
+	if e != nil {
+		return e
+	}
+	op := core.Operation{ID: id, Agent: "alpha", Action: "fixture-stat", Resource: "host-private-marker", Expires: time.Now().Add(20 * time.Second).UnixMilli()}
+	run := func(o core.Operation) error {
+		if e := check.Consume(context.Background(), o); e != nil {
+			return e
+		}
+		// There is no arbitrary path or command from the request.
+		// Consume the exact authorization BEFORE touching the private marker.
+		st, e := os.Lstat(filepath.Join(root, "host-only", "secret"))
+		if e != nil {
+			return e
+		}
+		if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != 0 {
+			return errors.New("unexpected fixture marker")
+		}
+		fmt.Println("fixture-stat: root-owned marker mode 0600 (contents never read)")
+		return nil
+	}
+	if run(op) == nil {
+		return errors.New("unapproved exact action ran")
+	}
+	c.store.approveOperation(op)
+	bad := op
+	bad.Resource = "arbitrary-path"
+	if run(bad) == nil {
+		return errors.New("altered privileged action ran")
+	}
+	if e = run(op); e != nil {
+		return e
+	}
+	if run(op) == nil {
+		return errors.New("one-shot privileged authorization replayed")
+	}
+	fmt.Println("PASS exact privileged fixture action denied before approval, consumed once, replay denied")
 	return nil
 }

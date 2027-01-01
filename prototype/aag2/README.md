@@ -7,8 +7,8 @@
 
 ```mermaid
 flowchart LR
- A[Agent 普通 SSH 客户端] -->|标准 SSH: 后续接入| S[单 agent 账户 / 按公钥强制命令]
- S -->|后续接入| E[本地 Go daemon]
+ A[Agent 普通 SSH 客户端] -->|标准 SSH: fixture| S[普通账户 / 按公钥强制命令]
+ S -->|fixture Unix socket| E[本地 Go daemon]
  E <-->|HTTPS 签名许可 / nonce / 撤销| C[授权中心 API / Store]
  C -->|后续适配| W[Workers + D1 / 其他实现]
  E -->|OCI / 嵌入的 crun| X[每个身份独立工作区 / 无宿主网络]
@@ -35,6 +35,8 @@ CGO_ENABLED=0 go build -trimpath -o aag ./cmd/aag2
 ./aag install --dry-run
 ./aag uninstall --dry-run
 sudo env AAG2_DISPOSABLE_FIXTURE=1 ./aag demo --fixture
+# 若一次性 VM 已有 sshd 和普通测试用户：
+sudo env AAG2_DISPOSABLE_FIXTURE=1 AAG2_SSH_FIXTURE=1 ./aag demo --fixture
 ```
 
 单 Go ELF 嵌入已验签、固定 SHA-256 的静态 crun 1.32 和静态 BusyBox。
@@ -66,11 +68,26 @@ GPG 和来自签名 APT 源的 BusyBox；见 LICENSES.md（不发布内嵌二进
   **依赖 cgroup v2 和 cgroup.kill；当前 NAS Linux 5.10 未验证，不能部署。
   cgroup.kill 较早内核可能不具备；需设计并验收可靠的 5.10 兼容撤销机制。**
 
+### 附加 fixture（仍不是生产安装）
+
+额外的单次特权操作使用不同签名域和原子消费接口，只支持
+`fixture-stat / host-private-marker`，先核验和消费，再查询测试文件 mode，
+不读内容，不允许传命令或任意路径；重复消费拒绝。
+
+SSH fixture 启动独立 loopback sshd、两把临时公钥与 per-key forced command，
+用一次性 VM **既有**普通用户进入 Go `aag daemon --fixture` 的 Unix socket，
+再启动真实 OCI 工作区。不会建立真实账户、改全局 SSH、重启 SSH 或 systemd。
+IPC 用 SO_PEERCRED 核验该普通传输 UID，Agent 名取自 root 管理的强制命令。
+此测试只证明标准 SSH 数据路径，不宣称同一 UID 的生产身份隔离已经完成；
+生产必须加入每个会话的可验证密钥绑定、专用低权限账号、禁止宿主 shell、
+连续/并发会话与交互式 TTY 支持。临时公钥清单只存在测试目录，
+最终产品的公钥仍应由中心授权查询，不写用户 authorized_keys。
+
 ### 当前不包含的功能（不能当成成品）
 
-实际 systemd 生命周期、OpenSSH ForcedCommand/认证映射、真实设备登记、
-多进程 daemon IPC、目录 grant 管理 UI、真实 Worker adapter、权限持久化、
-通用 shell/工具包、网络策略以及 root 操作执行器还未接入。install/uninstall
+实际 systemd 生命周期、生产 OpenSSH 认证映射、真实设备登记、
+生产 daemon IPC 认证、目录 grant 管理 UI、真实 Worker adapter、权限持久化、
+通用 shell/工具包、网络策略以及通用受控 root 操作执行器还未接入。install/uninstall
 只输出干跑计划，不创建用户、不修改 systemd/SSH。不要把 fixture 的
 HTTPS API 或固定映射 UID 池部署到实际机器。必须继续完成：
 每身份专属 host UID/安全映射池、root 进程生命周期和 watchdog、重启残留

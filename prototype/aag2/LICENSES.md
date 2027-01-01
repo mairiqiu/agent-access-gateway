@@ -24,3 +24,5 @@ committed. A general downloadable release must first bundle applicable license
 texts, the exact corresponding source and build instructions for crun, BusyBox
 and linked dependencies (including GPL/LGPL obligations), and reproducible
 build provenance. This branch deliberately does not publish a release.
+
+The fixture-only fdcheck probe is built from included scripts/fdcheck.c using the runner's static C library. No probe or composed executable is distributed by CI. Account for exact statically linked C library source and licenses before a downloadable release.

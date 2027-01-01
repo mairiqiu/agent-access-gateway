@@ -28,11 +28,11 @@ jobs:
           bash scripts/fetch-assets.sh
       - name: Build standalone fixture executable
         run: |
-          CGO_ENABLED=0 go build -trimpath -o aag ./cmd/aag2
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag2
           ./aag doctor
           ./aag install --dry-run
           ./aag uninstall --dry-run
           ls -lh aag
           file aag
       - name: Actual private namespace, OCI, mounts and cgroup revocation
-        run: sudo env AAG2_DISPOSABLE_FIXTURE=1 ./aag demo --fixture
+        run: sudo env AAG2_DISPOSABLE_FIXTURE=1 AAG2_SSH_FIXTURE=1 ./aag demo --fixture
