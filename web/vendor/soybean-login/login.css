@@ -1,0 +1,17 @@
+/* Viewport/safe-area and AAG brand adaptations only; layout classes come
+   from the official Soybean template and its pinned UnoCSS utility preset. */
+.aag-soy-login .login-viewport {
+  min-height: 100vh;
+  min-height: 100dvh;
+  height: auto;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.aag-soy-login .login-card { max-width: 100%; }
+.aag-soy-login .login-inner { max-width: 100%; }
+.aag-soy-login header { gap: 8px; }
+.aag-soy-login header h1 { min-width: 0; text-align: center; }
+.aag-soy-login h1, .aag-soy-login h2 { margin: 0; line-height: 1.35; }
+.aag-soy-login .login-logo { flex-shrink: 0; color: var(--aag-theme-primary); }
+.aag-soy-login .login-logo .n-icon { width: 100%; height: 100%; font-size: inherit !important; }
+.aag-soy-login .login-logo svg { display: block; width: 100%; height: 100%; }
+.aag-soy-login [aria-hidden="true"].absolute-lt { pointer-events: none; }

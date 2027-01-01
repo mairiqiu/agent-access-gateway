@@ -1,6 +1,13 @@
 <script setup>
 import NotificationSettings from "./NotificationSettings.vue";
+import ResourceLists from "./ResourceLists.vue";
+import DeviceManagement from "./DeviceManagement.vue";
 import GatewayShell from "./vendor/soybean-layout/GatewayShell.vue";
+import ButtonIcon from "./vendor/soybean-chrome/ButtonIcon.vue";
+import UserAvatar from "./vendor/soybean-chrome/UserAvatar.vue";
+import GlobalHeader from "./vendor/soybean-chrome/GlobalHeader.vue";
+import GlobalSider from "./vendor/soybean-chrome/GlobalSider.vue";
+import LoginPage from "./vendor/soybean-login/LoginPage.vue";
 import ThemeDrawer from "./vendor/soybean-theme/ThemeDrawer.vue";
 import ThemeSchemaSwitch from "./vendor/soybean-theme/ThemeSchemaSwitch.vue";
 import { useSoybeanTheme } from "./vendor/soybean-theme/useSoybeanTheme.js";
@@ -29,8 +36,6 @@ import {
   NSpin,
   NIcon,
   NDivider,
-  NTabs,
-  NTab,
   zhCN,
   dateZhCN,
 } from "naive-ui";
@@ -962,203 +967,69 @@ async function saveAgent() {
     :locale="zhCN"
     :date-locale="dateZhCN"
   >
-    <div v-if="authState !== 'authenticated'" class="auth-shell">
-      <div class="auth-wrap">
-        <div class="auth-brand">
-          <div class="brand-mark">
-            <component :is="() => glyph('shield')" />
-          </div>
-          <span>Agent Access Gateway</span>
-        </div>
-        <NCard :bordered="false" class="auth-card">
-          <p class="eyebrow">安全授权中心</p>
-          <h1>
-            {{
-              authState === "checking"
-                ? "正在检查登录状态"
-                : authState === "unconfigured"
-                  ? "管理员密码未配置"
-                  : authState === "error"
-                    ? "暂时无法连接"
-                    : "管理员登录"
-            }}
-          </h1>
-          <NSpin
-            v-if="authState === 'checking'"
-            size="small"
-            class="auth-checking"
-          />
-          <template v-else-if="authState === 'unconfigured'">
-            <NAlert
-              type="warning"
-              title="服务已锁定"
-              :show-icon="true"
-              data-testid="auth-unconfigured"
-            >
-              请在 Cloudflare Worker 的 Settings → Variables and Secrets 中添加
-              <code>ADMIN_PASSWORD</code> Secret（建议使用至少 16
-              个字符的长密码），保存并部署后重新检查。
-              此页面不会创建或修改管理员账户。
-            </NAlert>
-            <NButton
-              block
-              type="primary"
-              size="large"
-              data-testid="auth-retry"
-              :loading="authBusy"
-              @click="syncAuth"
-              >重新检查</NButton
-            >
-          </template>
-          <template v-else-if="authState === 'error'">
-            <NAlert type="error" data-testid="login-note" role="alert">{{
-              loginError
-            }}</NAlert>
-            <NButton
-              block
-              type="primary"
-              size="large"
-              data-testid="auth-retry"
-              @click="syncAuth"
-              >重新检查</NButton
-            >
-          </template>
-          <NForm v-else @submit.prevent="login" class="auth-form">
-            <NFormItem label="管理员密码" :show-feedback="false">
-              <NInput
-                v-model:value="password"
-                type="password"
-                show-password-on="click"
-                placeholder="输入管理员密码"
-                size="large"
-                :input-props="{
-                  autocomplete: 'current-password',
-                  'aria-label': '管理员密码',
-                  'data-testid': 'login-password',
-                }"
-                :disabled="authBusy"
-              />
-            </NFormItem>
-            <NAlert
-              v-if="loginError"
-              :type="loginError === '已退出登录。' ? 'info' : 'warning'"
-              data-testid="login-note"
-              role="status"
-              >{{ loginError }}</NAlert
-            >
-            <NButton
-              block
-              type="primary"
-              attr-type="submit"
-              size="large"
-              :loading="authBusy"
-              :disabled="!password || authBusy"
-              data-testid="login-submit"
-              >登录授权台</NButton
-            >
-          </NForm>
-        </NCard>
-      </div>
-    </div>
+    <LoginPage
+      v-if="authState !== 'authenticated'"
+      v-model:password="password"
+      :auth-state="authState"
+      :auth-busy="authBusy"
+      :login-error="loginError"
+      :theme-color="themeState.settings.value.themeColor"
+      :theme-schema="mode"
+      :dark-mode="themeState.darkMode.value"
+      @submit="login"
+      @retry="syncAuth"
+      @switch-theme="toggleMode"
+    >
+      <template #logo><component :is="() => glyph('shield')" /></template>
+    </LoginPage>
 
     <div v-else class="app-shell" data-testid="dashboard">
       <GatewayShell v-model:drawer-open="mobileDrawerOpen">
         <template #sider="{ collapsed, mobile }">
-          <div
-            :class="['sidebar', { 'sidebar-collapsed': collapsed && !mobile }]"
+          <GlobalSider
+            :collapsed="collapsed && !mobile"
+            :value="page"
+            :options="mobile ? mobileMenuOptions : menuOptions"
+            @navigate="navigate"
           >
-            <div class="sidebar-brand">
-              <div class="brand-mark small">
-                <component :is="() => glyph('shield')" />
-              </div>
-              <div v-if="!collapsed || mobile">
-                <strong>Agent Access</strong><small>授权中心</small>
-              </div>
-            </div>
-            <div v-if="!collapsed || mobile" class="sidebar-label">工作台</div>
-            <NMenu
-              :options="mobile ? mobileMenuOptions : menuOptions"
-              :value="page"
-              :indent="16"
-              :collapsed="collapsed && !mobile"
-              :collapsed-width="64"
-              :collapsed-icon-size="22"
-              @update:value="navigate"
-            />
-            <div v-if="!collapsed || mobile" class="sidebar-footer">
-              <span class="indicator"></span><span>管理员会话</span>
-            </div>
-          </div>
+            <template #logo><component :is="() => glyph('shield')" /></template>
+          </GlobalSider>
         </template>
 
-        <template #header>
-          <div class="topbar">
-            <div class="breadcrumb">
-              <strong>授权中心</strong><span>/</span>{{ currentPage.label }}
-            </div>
-            <div class="header-actions">
-              <ThemeSchemaSwitch :theme-schema="mode" @switch="toggleMode" />
-              <NButton
-                quaternary
-                size="small"
-                data-testid="theme-settings"
-                aria-label="主题与界面设置"
-                @click="themeSettingsOpen = true"
-                ><template #icon
-                  ><component :is="() => glyph('settings')" /></template
-              ></NButton>
-              <NDivider vertical class="header-divider" />
-              <NButton
-                quaternary
-                size="small"
-                :loading="stateBusy"
-                @click="refresh"
-                data-testid="refresh"
-                aria-label="刷新"
-                ><template #icon
-                  ><component :is="() => glyph('refresh')" /></template
-                ><span class="wide-label">刷新</span></NButton
-              >
-              <NDivider vertical class="header-divider" />
-              <NButton
-                quaternary
-                size="small"
-                :loading="logoutBusy"
-                @click="logout"
-                data-testid="logout"
-                aria-label="退出登录"
-                ><template #icon
-                  ><component :is="() => glyph('logout')" /></template
-                ><span class="wide-label">退出</span></NButton
-              >
-            </div>
-          </div>
+        <template #header="{ mobile }">
+          <GlobalHeader :mobile="mobile" :page-label="currentPage.label">
+            <template #page-icon
+              ><component :is="() => glyph(currentPage.icon)"
+            /></template>
+            <ButtonIcon
+              :tooltip-content="
+                stateError
+                  ? '刷新（状态可能已变化）'
+                  : refreshedAt
+                    ? '刷新 · 上次同步 ' +
+                      refreshedAt.toLocaleTimeString('zh-CN', { hour12: false })
+                    : '刷新'
+              "
+              :loading="stateBusy"
+              @click="refresh"
+              data-testid="refresh"
+              aria-label="刷新"
+              ><component :is="() => glyph('refresh')"
+            /></ButtonIcon>
+            <ThemeSchemaSwitch :theme-schema="mode" @switch="toggleMode" />
+            <ButtonIcon
+              tooltip-content="主题与界面设置"
+              data-testid="theme-settings"
+              aria-label="主题与界面设置"
+              @click="themeSettingsOpen = true"
+              ><component :is="() => glyph('settings')"
+            /></ButtonIcon>
+            <UserAvatar :busy="logoutBusy" @logout="logout" />
+          </GlobalHeader>
         </template>
 
-        <div class="content">
-          <div class="page-heading">
-            <div>
-              <p class="eyebrow">设备权限管理</p>
-              <h1>{{ currentPage.label }}</h1>
-              <p class="muted">{{ currentPage.description }}</p>
-            </div>
-            <div
-              class="last-update"
-              :class="{ stale: !!stateError }"
-              role="status"
-            >
-              <span class="indicator"></span
-              >{{
-                !refreshedAt
-                  ? "等待同步"
-                  : stateError
-                    ? "状态可能已变化"
-                    : "已同步"
-              }}<span v-if="refreshedAt">{{
-                refreshedAt.toLocaleTimeString("zh-CN", { hour12: false })
-              }}</span>
-            </div>
-          </div>
+        <div class="soy-global-content">
+          <h1 class="soy-page-title">{{ currentPage.label }}</h1>
           <NAlert
             v-if="stateError"
             type="error"
@@ -1203,676 +1074,67 @@ async function saveAgent() {
             </div>
           </NCard>
 
-          <template v-else-if="page === 'approvals'">
-            <div class="stats-grid">
-              <NCard
-                v-for="stat in stats"
-                :key="stat.label"
-                class="stat-card"
-                :bordered="false"
-                ><div class="stat-label">
-                  <span :class="['stat-dot', stat.class]"></span
-                  >{{ stat.label }}
-                </div>
-                <div class="stat-value">
-                  {{ stat.value }} <small>{{ stat.suffix }}</small>
-                </div></NCard
-              >
-            </div>
-            <NCard :bordered="false" class="section-card">
-              <template #header
-                ><div class="section-title">
-                  待审批
-                  <NTag :bordered="false" type="warning" size="small"
-                    >{{ pending.length }} 项</NTag
-                  >
-                </div></template
-              >
-              <template #header-extra
-                ><span class="section-meta"
-                  >仅显示尚未失效的申请</span
-                ></template
-              >
-              <NEmpty
-                v-if="!pending.length"
-                description="目前没有待审批请求"
-                class="empty-state"
-                ><template #extra>有新申请时，会在这里显示。</template></NEmpty
-              >
-              <div
-                v-for="g in pending"
-                :key="g.id"
-                class="record"
-                :class="{ 'notification-focus': focused('grant', g.id) }"
-                :data-testid="'grant-' + g.id"
-              >
-                <div class="record-main">
-                  <div class="record-head">
-                    <strong
-                      >{{ g.agent }} <span class="arrow">→</span>
-                      {{ g.device }}</strong
-                    ><NTag size="small" :bordered="false" type="warning"
-                      >待审批</NTag
-                    >
-                  </div>
-                  <p>{{ actionLabel(g.action) }}</p>
-                  <p class="record-meta">
-                    申请于 {{ formatTime(g.created) }} ·
-                    {{ remainingText(g) }} 后失效
-                  </p>
-                  <p v-if="!usable(g)" class="warn-text">
-                    设备未注册或身份 / 设备已停用
-                  </p>
-                </div>
-                <div class="record-actions">
-                  <NButton
-                    size="large"
-                    type="error"
-                    secondary
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="grant-deny"
-                    @click="planGrant(g, 'deny')"
-                    >拒绝</NButton
-                  ><NButton
-                    size="large"
-                    type="primary"
-                    :disabled="!usable(g) || stateBusy || logoutBusy"
-                    data-testid="grant-allow"
-                    @click="planGrant(g, 'allow')"
-                    >批准</NButton
-                  >
-                </div>
-              </div>
-            </NCard>
-            <NCard :bordered="false" class="section-card">
-              <template #header
-                ><div class="section-title">近期许可与历史</div></template
-              >
-              <template #header-extra
-                ><span class="section-meta"
-                  >最近 100 项申请中的记录</span
-                ></template
-              >
-              <NEmpty
-                v-if="!history.length"
-                description="暂无历史记录"
-                class="empty-state"
-              />
-              <div
-                v-for="g in history"
-                :key="g.id"
-                class="record history-record"
-                :data-testid="'grant-' + g.id"
-              >
-                <div class="record-main">
-                  <div class="record-head">
-                    <strong
-                      >{{ g.agent }} <span class="arrow">→</span>
-                      {{ g.device }}</strong
-                    ><NTag
-                      size="small"
-                      :bordered="false"
-                      :type="grantStatus(g)[1]"
-                      >{{ grantStatus(g)[0] }}</NTag
-                    >
-                  </div>
-                  <p>{{ actionLabel(g.action) }}</p>
-                  <p class="record-meta">
-                    {{ formatTime(g.created)
-                    }}<template v-if="g.state === 'allowed' && live(g)">
-                      · 剩余 {{ remainingText(g) }}</template
-                    ><template v-if="g.result"> · {{ g.result }}</template>
-                  </p>
-                </div>
-                <div
-                  v-if="g.state === 'allowed' && live(g)"
-                  class="record-actions"
-                >
-                  <NButton
-                    secondary
-                    type="error"
-                    size="large"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="grant-revoke"
-                    @click="planGrant(g, 'revoke')"
-                    >撤销</NButton
-                  >
-                </div>
-              </div>
-            </NCard>
-            <p class="security-footnote">
-              审批仅限制新的认证和一次性动作。撤销不主动中断已建立的 SSH
-              会话。此版本只提供固定的状态查询与特权验证。
-            </p>
-          </template>
-
-          <NCard
-            v-else-if="page === 'agents'"
-            :bordered="false"
-            class="section-card"
-          >
-            <template #header
-              ><div class="section-title">
-                Agent 身份
-                <NTag :bordered="false" size="small">{{ agents.length }}</NTag>
-              </div></template
-            >
-            <template #header-extra
-              ><NButton
-                size="large"
-                type="primary"
-                :disabled="logoutBusy"
-                data-testid="agent-add"
-                @click="openAgent"
-                ><template #icon
-                  ><component :is="() => glyph('plus')" /></template
-                >登记 Agent</NButton
-              ></template
-            >
-            <NEmpty
-              v-if="!agents.length"
-              description="还没有登记 Agent"
-              class="empty-state"
-              ><template #extra
-                >添加 Agent 的 OpenSSH Ed25519
-                公钥后，即可发起授权申请。</template
-              ></NEmpty
-            >
-            <div
-              v-for="a in agents"
-              :key="a.id"
-              class="record"
-              :data-testid="'agent-' + a.id"
-            >
-              <div class="record-main">
-                <div class="record-head">
-                  <strong>{{ a.id }}</strong
-                  ><NTag
-                    :type="a.enabled ? 'success' : 'default'"
-                    :bordered="false"
-                    size="small"
-                    >{{ a.enabled ? "已启用" : "已停用" }}</NTag
-                  >
-                </div>
-                <p class="key-line">ssh-ed25519 {{ a.pub }}</p>
-              </div>
-              <div class="record-actions">
-                <NButton
-                  secondary
-                  :type="a.enabled ? 'error' : 'primary'"
-                  size="large"
-                  :disabled="stateBusy || logoutBusy"
-                  data-testid="agent-toggle"
-                  @click="planToggle('agent', a)"
-                  >{{ a.enabled ? "停用" : "启用" }}</NButton
-                >
-              </div>
-            </div>
-          </NCard>
-          <template v-else-if="page === 'devices'">
-            <NTabs
-              :value="deviceTab"
-              @update:value="changeDeviceTab"
-              type="line"
-              size="large"
-              class="device-tabs"
-              data-testid="device-tabs"
-              role="tablist"
-              aria-label="设备状态"
-            >
-              <NTab
-                name="pending"
-                data-testid="device-tab-pending"
-                role="tab"
-                tabindex="0"
-                :aria-selected="deviceTab === 'pending'"
-                aria-controls="pending-device-panel"
-                @keydown.enter.prevent="changeDeviceTab('pending')"
-                @keydown.space.prevent="changeDeviceTab('pending')"
-                >待审批 · {{ pendingPairCount }}</NTab
-              >
-              <NTab
-                name="trusted"
-                data-testid="device-tab-trusted"
-                role="tab"
-                tabindex="0"
-                :aria-selected="deviceTab === 'trusted'"
-                aria-controls="trusted-device-panel"
-                @keydown.enter.prevent="changeDeviceTab('trusted')"
-                @keydown.space.prevent="changeDeviceTab('trusted')"
-                >已信任 · {{ deviceCount + trustedPairCount }}</NTab
-              >
-            </NTabs>
-            <NCard :bordered="false" class="section-card">
-              <template #header>
-                <div class="section-title">
-                  设备接入设置
-                  <NTag
-                    :bordered="false"
-                    size="small"
-                    type="warning"
-                    data-testid="device-pending-badge"
-                    >{{ pendingPairCount }} 项待确认</NTag
-                  >
-                </div>
-              </template>
-              <div class="pair-gate-card">
-                <div class="pair-gate-info">
-                  <div class="record-head">
-                    <strong>设备匹配码</strong
-                    ><NTag
-                      :type="pairing.enabled ? 'success' : 'default'"
-                      size="small"
-                      :bordered="false"
-                      data-testid="pairing-status"
-                      >{{ pairing.enabled ? "已启用" : "未启用" }}</NTag
-                    >
-                  </div>
-                  <p class="record-meta">
-                    {{
-                      pairing.enabled
-                        ? "多个新设备可使用同一个匹配码提交信任申请。匹配码不是设备访问许可。"
-                        : "需要先设置匹配码，新的设备才能提交信任申请。"
-                    }}
-                  </p>
-                  <p class="record-meta" data-testid="pending-device-capacity">
-                    待信任确认：{{ pendingPairCount }} /
-                    {{ pendingDeviceLimit }}
-                  </p>
-                  <p class="record-meta">
-                    达到上限时，新的有效登记申请会替换最早的未批准申请；已经批准或已登记的设备不受影响。
-                  </p>
-                  <p v-if="pairing.updated" class="record-meta">
-                    最近更新 {{ formatTime(pairing.updated) }}
-                  </p>
-                </div>
-                <div class="pair-gate-actions">
-                  <NButton
-                    size="large"
-                    :type="pairing.enabled ? 'default' : 'primary'"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="pair-settings"
-                    @click="openPairSettings"
-                    >{{
-                      pairing.enabled ? "更换匹配码" : "设置匹配码"
-                    }}</NButton
-                  >
-                  <NButton
-                    v-if="pairing.enabled"
-                    secondary
-                    type="error"
-                    size="large"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="pair-disable"
-                    @click="planPairSettings(false)"
-                    >关闭</NButton
-                  >
-                </div>
-              </div>
-              <NAlert type="info" class="feedback">
-                匹配码只允许设备发起登记。仍需在这里逐字核对完整指纹、信任设备。登记仅建立设备身份，不允许
-                Agent 直接登录或执行操作。
-              </NAlert>
-            </NCard>
-            <div
-              v-if="deviceTab === 'pending'"
-              class="device-tab-panel"
-              role="tabpanel"
-              id="pending-device-panel"
-              aria-label="待审批"
-            >
-              <NCard
-                :bordered="false"
-                class="section-card"
-                data-testid="device-pending-list"
-              >
-                <NEmpty
-                  v-if="!pendingPairs.length"
-                  :description="
-                    pairPageCount > 1
-                      ? '本页暂无待处理设备申请'
-                      : '暂无设备信任申请'
-                  "
-                  class="empty-state"
-                >
-                  <template #extra
-                    >设备通过 CLI 提交申请后会显示在这里。</template
-                  >
-                </NEmpty>
-                <div
-                  v-for="pair in pendingPairs"
-                  :key="pair.id"
-                  class="record pairing-record"
-                  :class="{ 'notification-focus': focused('pair', pair.id) }"
-                  :data-testid="'device-pair-' + pair.id"
-                >
-                  <div class="record-main">
-                    <div class="record-head">
-                      <strong>{{ pair.device }}</strong
-                      ><NTag size="small" type="warning" :bordered="false">{{
-                        pairStatus(pair)[0]
-                      }}</NTag>
-                    </div>
-                    <p class="record-meta">
-                      设备自报（未经验证）：{{ pair.os || "未知系统" }} /
-                      {{ pair.arch || "未知架构" }}
-                    </p>
-                    <div class="fingerprint-label">
-                      与目标设备终端显示的指纹逐字核对
-                    </div>
-                    <code
-                      class="pair-fingerprint"
-                      data-testid="pair-fingerprint"
-                      >{{ pairFingerprint(pair) }}</code
-                    >
-                    <p class="record-meta">
-                      申请于 {{ formatTime(pair.created) }} ·
-                      {{ remainingText(pair) }} 后失效
-                    </p>
-                  </div>
-                  <div class="record-actions">
-                    <NButton
-                      size="large"
-                      type="error"
-                      secondary
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="pair-deny"
-                      @click="planPair(pair, 'deny')"
-                      >拒绝</NButton
-                    >
-                    <NButton
-                      size="large"
-                      type="primary"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="pair-allow"
-                      @click="planPair(pair, 'allow')"
-                      >信任</NButton
-                    >
-                  </div>
-                </div>
-                <div
-                  v-if="pairPageCount > 1"
-                  class="list-pagination"
-                  data-testid="pair-pagination"
-                >
-                  <span
-                    >登记记录第 {{ pairPage }} / {{ pairPageCount }} 页</span
-                  >
-                  <div>
-                    <NButton
-                      size="small"
-                      :disabled="pairPage <= 1 || stateBusy"
-                      data-testid="pair-prev"
-                      @click="changeListPage('pair', pairPage - 1)"
-                      >上一页</NButton
-                    ><NButton
-                      size="small"
-                      :disabled="pairPage >= pairPageCount || stateBusy"
-                      data-testid="pair-next"
-                      @click="changeListPage('pair', pairPage + 1)"
-                      >下一页</NButton
-                    >
-                  </div>
-                </div>
-              </NCard>
-              <NCard
-                v-if="pairHistory.length"
-                :bordered="false"
-                class="section-card"
-              >
-                <template #header
-                  ><div class="section-title">
-                    近期设备信任记录
-                    <NTag :bordered="false" size="small">{{
-                      pairHistory.length
-                    }}</NTag>
-                  </div></template
-                >
-                <details class="pair-details" data-testid="device-pair-history">
-                  <summary>展开历史登记申请</summary>
-                  <div
-                    v-for="pair in pairHistory"
-                    :key="pair.id"
-                    class="record pairing-record"
-                    :data-testid="'device-pair-' + pair.id"
-                  >
-                    <div class="record-main">
-                      <div class="record-head">
-                        <strong>{{ pair.device }}</strong
-                        ><NTag
-                          size="small"
-                          :type="pairStatus(pair)[1]"
-                          :bordered="false"
-                          >{{ pairStatus(pair)[0] }}</NTag
-                        >
-                      </div>
-                      <code class="pair-fingerprint">{{
-                        pairFingerprint(pair)
-                      }}</code>
-                      <p class="record-meta">
-                        申请于 {{ formatTime(pair.created) }}
-                      </p>
-                    </div>
-                  </div>
-                </details>
-              </NCard>
-            </div>
-            <div
-              v-else
-              class="device-tab-panel"
-              role="tabpanel"
-              id="trusted-device-panel"
-              aria-label="已信任"
-            >
-              <NCard
-                v-if="approvedPairs.length || pairPageCount > 1"
-                :bordered="false"
-                class="section-card"
-              >
-                <div v-if="approvedPairs.length" class="pair-subheading">
-                  已信任 · 等待设备登记
-                </div>
-                <div
-                  v-for="pair in approvedPairs"
-                  :key="pair.id"
-                  class="record pairing-record"
-                  :data-testid="'device-pair-' + pair.id"
-                >
-                  <div class="record-main">
-                    <div class="record-head">
-                      <strong>{{ pair.device }}</strong
-                      ><NTag size="small" type="info" :bordered="false">{{
-                        pairStatus(pair)[0]
-                      }}</NTag>
-                    </div>
-                    <code
-                      class="pair-fingerprint"
-                      data-testid="pair-fingerprint"
-                      >{{ pairFingerprint(pair) }}</code
-                    >
-                    <p class="record-meta">
-                      目标设备尚未领取登记许可 ·
-                      {{ remainingText(pair) }} 后失效
-                    </p>
-                  </div>
-                  <div class="record-actions">
-                    <NButton
-                      size="large"
-                      secondary
-                      type="error"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="pair-revoke"
-                      @click="planPair(pair, 'revoke')"
-                      >撤销信任</NButton
-                    >
-                  </div>
-                </div>
-                <div
-                  v-if="pairPageCount > 1"
-                  class="list-pagination"
-                  data-testid="pair-pagination"
-                >
-                  <span
-                    >登记记录第 {{ pairPage }} / {{ pairPageCount }} 页</span
-                  >
-                  <div>
-                    <NButton
-                      size="small"
-                      :disabled="pairPage <= 1 || stateBusy"
-                      data-testid="pair-prev"
-                      @click="changeListPage('pair', pairPage - 1)"
-                      >上一页</NButton
-                    ><NButton
-                      size="small"
-                      :disabled="pairPage >= pairPageCount || stateBusy"
-                      data-testid="pair-next"
-                      @click="changeListPage('pair', pairPage + 1)"
-                      >下一页</NButton
-                    >
-                  </div>
-                </div>
-              </NCard>
-
-              <NCard :bordered="false" class="section-card">
-                <template #header
-                  ><div class="section-title">
-                    已登记设备
-                    <NTag :bordered="false" size="small">{{
-                      devicePageCount > 1
-                        ? "本页 " + registeredDevices.length
-                        : registeredDevices.length
-                    }}</NTag>
-                  </div></template
-                >
-                <p class="device-cap-note" data-testid="device-capacity">
-                  已登记设备总数：{{ deviceCount }}·
-                  已登记设备不受待确认队列上限影响。
-                </p>
-                <NEmpty
-                  v-if="!registeredDevices.length"
-                  :description="
-                    devicePageCount > 1
-                      ? '本页暂无已登记设备'
-                      : '还没有完成登记的设备'
-                  "
-                  class="empty-state"
-                  ><template #extra
-                    >设备通过信任确认并领取登记许可后，会出现在这里。</template
-                  ></NEmpty
-                >
-                <div
-                  v-for="d in registeredDevices"
-                  :key="d.id"
-                  class="record"
-                  :data-testid="'device-' + d.id"
-                >
-                  <div class="record-main">
-                    <div class="record-head">
-                      <strong>{{ d.id }}</strong
-                      ><NTag
-                        :type="d.enabled ? 'success' : 'default'"
-                        :bordered="false"
-                        size="small"
-                        >{{ d.enabled ? "已启用" : "已停用" }}</NTag
-                      ><NTag type="info" :bordered="false" size="small"
-                        >已登记</NTag
-                      >
-                    </div>
-                    <p class="record-meta">
-                      独立设备身份已登记。登记不代表批准访问。
-                    </p>
-                  </div>
-                  <div class="record-actions">
-                    <NButton
-                      secondary
-                      :type="d.enabled ? 'error' : 'primary'"
-                      size="large"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="device-toggle"
-                      @click="planToggle('device', d)"
-                      >{{ d.enabled ? "停用" : "启用" }}</NButton
-                    >
-                    <NButton
-                      v-if="!d.enabled"
-                      secondary
-                      type="error"
-                      size="large"
-                      :disabled="stateBusy || logoutBusy"
-                      data-testid="device-remove"
-                      @click="planDeviceRemove(d)"
-                      >移除</NButton
-                    >
-                  </div>
-                </div>
-                <div
-                  v-if="devicePageCount > 1"
-                  class="list-pagination"
-                  data-testid="device-pagination"
-                >
-                  <span
-                    >设备第 {{ devicePage }} / {{ devicePageCount }} 页</span
-                  >
-                  <div>
-                    <NButton
-                      size="small"
-                      :disabled="devicePage <= 1 || stateBusy"
-                      data-testid="device-prev"
-                      @click="changeListPage('device', devicePage - 1)"
-                      >上一页</NButton
-                    ><NButton
-                      size="small"
-                      :disabled="devicePage >= devicePageCount || stateBusy"
-                      data-testid="device-next"
-                      @click="changeListPage('device', devicePage + 1)"
-                      >下一页</NButton
-                    >
-                  </div>
-                </div>
-              </NCard>
-            </div>
-          </template>
+          <ResourceLists
+            v-else-if="['approvals', 'agents', 'audit'].includes(page)"
+            :key="page"
+            :page="page"
+            :stats="stats"
+            :agents="agents"
+            :audit="audit"
+            :pending="pending"
+            :history="history"
+            :busy="stateBusy"
+            :logout-busy="logoutBusy"
+            :glyph="glyph"
+            :focused="focused"
+            :live="live"
+            :usable="usable"
+            :format-time="formatTime"
+            :action-label="actionLabel"
+            :grant-status="grantStatus"
+            :remaining-text="remainingText"
+            @refresh="refresh"
+            @grant="planGrant"
+            @agent-add="openAgent"
+            @agent-toggle="planToggle('agent', $event)"
+          />
+          <DeviceManagement
+            v-else-if="page === 'devices'"
+            :tab="deviceTab"
+            :pending="pendingPairs"
+            :approved="approvedPairs"
+            :devices="registeredDevices"
+            :history="pairHistory"
+            :pairing="pairing"
+            :pending-count="pendingPairCount"
+            :trusted-pair-count="trustedPairCount"
+            :device-count="deviceCount"
+            :limit="pendingDeviceLimit"
+            :pair-page="pairPage"
+            :pair-page-count="pairPageCount"
+            :device-page="devicePage"
+            :device-page-count="devicePageCount"
+            :page-size="PAGE_SIZE"
+            :focused="focused"
+            :status="pairStatus"
+            :fingerprint="pairFingerprint"
+            :format-time="formatTime"
+            :remaining="remainingText"
+            :busy="stateBusy || logoutBusy"
+            :reload="refresh"
+            @tab="changeDeviceTab"
+            @page="changeListPage"
+            @pair-settings="openPairSettings"
+            @pair-disable="planPairSettings(false)"
+            @decide="planPair"
+            @toggle="planToggle('device', $event)"
+            @remove="planDeviceRemove"
+          />
           <NotificationSettings
             v-else-if="page === 'notifications'"
             :api="api"
             :locked="logoutBusy"
           />
-          <NCard
-            v-else-if="page === 'audit'"
-            :bordered="false"
-            class="section-card"
-          >
-            <template #header
-              ><div class="section-title">
-                近期审计
-                <NTag :bordered="false" size="small">{{ audit.length }}</NTag>
-              </div></template
-            >
-            <template #header-extra
-              ><span class="section-meta">最近 100 条</span></template
-            >
-            <NEmpty
-              v-if="!audit.length"
-              description="暂无审计事件"
-              class="empty-state"
-            />
-            <div
-              v-for="e in audit"
-              :key="e.seq"
-              class="audit-row"
-              :data-testid="'audit-' + e.seq"
-            >
-              <div class="audit-mark">
-                <component :is="() => glyph('audit')" />
-              </div>
-              <div class="audit-description">
-                <div>
-                  <strong>{{ e.kind }}</strong> <span>{{ e.detail }}</span>
-                </div>
-                <p>{{ e.subject }}</p>
-              </div>
-              <time>{{ formatTime(e.at) }}</time>
-            </div>
-          </NCard>
         </div>
       </GatewayShell>
       <ThemeDrawer :controller="themeState" />

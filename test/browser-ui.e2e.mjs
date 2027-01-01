@@ -483,6 +483,7 @@ for (const consolePath of previewRequested
             await id(page, "notify-select-" + p).click();
           const saved = secret();
           await visible(id(page, "bark-server"));
+          await snap(page, "notifications-desktop.png");
           await id(page, "bark-server").fill("https://bark.owner-fixture.dev");
           await id(page, "notify-key").fill(saved);
           await id(page, "notify-enabled").click();
@@ -537,6 +538,7 @@ for (const consolePath of previewRequested
           201,
         );
         await visible(id(page, "agent-demo-agent"));
+        await snap(page, "agents-desktop.png");
         await nav(page, "devices");
         assert(
           (await id(page, "pairing-status").innerText()).includes("未启用"),
@@ -653,6 +655,20 @@ for (const consolePath of previewRequested
             (await row.getAttribute("class")).includes("notification-focus"),
           );
           await hidden(id(page, "confirm-action"));
+          assert.equal(await row.evaluate((tr) => tr.tagName), "TR");
+          if (name === "demo-nas") {
+            await snap(page, "devices-pending-desktop.png");
+            await page.setViewportSize({ width: 390, height: 844 });
+            await visible(row);
+            await visible(id(page, "mobile-menu-toggle"));
+            await page.waitForFunction(
+              () => document.documentElement.scrollWidth <= innerWidth + 1,
+              undefined,
+              { timeout },
+            );
+            await snap(page, "devices-pending-mobile.png");
+            await page.setViewportSize({ width: 1440, height: 980 });
+          }
           await row.getByTestId(allow ? "pair-allow" : "pair-deny").click();
           await visible(id(page, "confirm-action"));
           assert(
@@ -695,6 +711,21 @@ for (const consolePath of previewRequested
         }
         const env = await addDevice("demo-vps");
         const second = await addDevice("demo-nas");
+        assert.equal(
+          await id(page, "device-demo-nas").evaluate((tr) => tr.tagName),
+          "TR",
+        );
+        await snap(page, "devices-trusted-desktop.png");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await visible(id(page, "device-demo-nas"));
+        await visible(id(page, "mobile-menu-toggle"));
+        await page.waitForFunction(
+          () => document.documentElement.scrollWidth <= innerWidth + 1,
+          undefined,
+          { timeout },
+        );
+        await snap(page, "devices-trusted-mobile.png");
+        await page.setViewportSize({ width: 1440, height: 980 });
         await addDevice("demo-denied", false);
         const lookup = (deviceEnv) =>
           run(binary, ["lookup", "agent", "ssh-ed25519", wire], deviceEnv);
@@ -738,6 +769,7 @@ for (const consolePath of previewRequested
             origin + consolePath + "#grant=" + firstGrant.slice(6),
           );
           await checkLoginPage(linkPage);
+          await snap(linkPage, "login-mobile.png");
           await hidden(id(linkPage, firstGrant));
           assert(!watched.some(([p]) => p.endsWith("/admin/focus")));
           await id(linkPage, "login-password").fill(password);
@@ -831,14 +863,9 @@ for (const consolePath of previewRequested
         await id(page, rootGrant)
           .getByText("已消耗", { exact: true })
           .waitFor({ state: "visible", timeout });
-        await page.waitForFunction(
-          (name) =>
-            document
-              .querySelector('[data-testid="' + name + '"]')
-              ?.innerText.includes("· ok"),
-          rootGrant,
-          { timeout },
-        );
+        await id(page, rootGrant)
+          .getByRole("cell", { name: "ok", exact: true })
+          .waitFor({ state: "visible", timeout });
         await decision(firstGrant, "revoke");
         assert.notEqual((await lookup(env)).code, 0);
         await page.setViewportSize({ width: 390, height: 844 });
@@ -1064,6 +1091,8 @@ for (const consolePath of previewRequested
         await page.setViewportSize({ width: 1440, height: 980 });
         await nav(page, "audit");
         await snap(page, "audit-desktop.png");
+        await id(page, "user-menu").click();
+        await visible(id(page, "logout"));
 
         assert.equal(
           (

@@ -40,7 +40,7 @@ sequenceDiagram
 
 设备管理支持可重复匹配码、指纹待审批、停用、明确移除与分页；默认未设置匹配码则拒绝新登记。管理员可在 Worker Settings 设置 PENDING_DEVICE_LIMIT（默认100，FIFO仅滚动未审批）、AUDIT_LOG_LIMIT（默认10000条）及 AUDIT_LOG_RETENTION_DAYS（默认30天）。详见 [部署参数](docs/cloudflare.md)。
 
-基于真实 [Soybean Admin v2.3.1](https://github.com/soybeanjs/soybean-admin/tree/v2.3.1)（MIT）核心布局与主题组件、Vue 3 与 Naive UI 的响应式管理台；桌面侧栏可折叠，手机左上角菜单展开左侧抽屉。支持浅色、深色、跟随系统及本地主题设置。审批确认、设备和 Agent 独立管理及审计保持原权限；自托管构建，不依赖外部 CDN。[UI 架构、构建及浏览器验收](docs/ui.md)
+基于真实 [Soybean Admin v2.3.1](https://github.com/soybeanjs/soybean-admin/tree/v2.3.1)（MIT）的登录、侧栏、页头和主题组件，以及官方示例的通用资源表格；使用 Vue 3 与 Naive UI；桌面侧栏可折叠，手机左上角菜单展开左侧抽屉。支持浅色、深色、跟随系统及本地主题设置。审批确认、设备和 Agent 独立管理及审计保持原权限；自托管构建，不依赖外部 CDN。[UI 架构、构建及浏览器验收](docs/ui.md)
 
 **可选手机提醒：** 在管理页「通知设置」配置自建 Bark、Telegram、PushPlus 或 Server酱，可多选。先点测试，从自己的书签进入审批。[配置与验证步骤](docs/notifications.md)
 

@@ -19,7 +19,7 @@
 .aag-soy-layout-sider {
   overflow: hidden;
   background: var(--surface, #fff);
-  border-right: 1px solid var(--line, #e5eaf2);
+  box-shadow: 2px 0 8px 0 rgb(29 35 41 / 5%);
 }
 .aag-soy-sider-slot {
   width: 100%;
@@ -33,14 +33,14 @@
 }
 .aag-soy-header {
   display: flex;
-  gap: 8px;
+  gap: 0;
   align-items: center;
   height: 100%;
   min-width: 0;
   padding-left: 12px;
   background: var(--surface, #fff);
-  border-bottom: 1px solid var(--line, #e5eaf2);
-  backdrop-filter: blur(14px);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 21 41 / 8%);
 }
 .aag-soy-header-content {
   flex: 1 1 auto;
@@ -93,4 +93,20 @@
   .aag-soy-shell .transition-all-300 {
     transition-duration: 0s !important;
   }
+}
+
+/* GlobalContent (upstream p-16px / bg-layout). Cards provide visible page
+   titles; the semantic heading remains for keyboard and assistive navigation. */
+.soy-global-content {
+  width: 100%;
+  min-width: 0;
+  padding: 16px 16px max(16px, env(safe-area-inset-bottom));
+}
+.soy-page-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

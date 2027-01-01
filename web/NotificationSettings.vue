@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
+import SettingItem from "./vendor/soybean-theme/components/SettingItem.vue";
 import { canonicalApprovalOrigin } from "../shared/approval-links.mjs";
 import {
   NCard,
@@ -8,7 +9,11 @@ import {
   NForm,
   NFormItem,
   NInput,
-  NCheckbox,
+  NSwitch,
+  NSpace,
+  NText,
+  NTabs,
+  NTab,
   NRadioGroup,
   NRadio,
   NTag,
@@ -195,40 +200,54 @@ async function act(op) {
 }
 </script>
 <template>
-  <NCard :bordered="false" class="section-card">
-    <template #header>通知设置</template>
-    <p class="security-footnote">
-      可同时启用多个渠道。新申请只触发提醒，不会自动批准。Bark
-      可选点击通知导航；其他渠道请从自己的书签打开管理页。
-    </p>
-    <div class="notify-choices" aria-label="选择通知渠道">
-      <NButton
-        v-for="(s, id) in spec"
-        :key="id"
-        :type="p === id ? 'primary' : 'default'"
-        :secondary="p !== id"
-        :aria-pressed="p === id"
-        :disabled="frozen"
-        @click="choose(id)"
-        :data-testid="'notify-select-' + id"
+  <NCard
+    title="通知设置"
+    :bordered="false"
+    size="small"
+    class="notify-settings-panel"
+  >
+    <template #header-extra v-if="current">
+      <NTag
+        round
+        :bordered="false"
+        size="small"
+        :type="current.enabled ? 'success' : 'default'"
       >
-        {{ s.name
-        }}<span v-if="rows.some((x) => x.provider === id && x.enabled)">
-          · 开</span
-        >
-      </NButton>
-    </div>
+        {{ current.enabled ? "已启用" : "未启用" }}
+      </NTag>
+    </template>
+    <NTabs
+      class="soy-notify-tabs"
+      :value="p"
+      type="segment"
+      size="medium"
+      aria-label="通知渠道"
+      @update:value="choose"
+    >
+      <NTab
+        v-for="(channel, channelId) in spec"
+        :key="channelId"
+        :name="channelId"
+        :disabled="frozen"
+      >
+        <span :data-testid="'notify-select-' + channelId">{{
+          channel.name
+        }}</span>
+      </NTab>
+    </NTabs>
     <NSpin v-if="loading" size="small" />
     <template v-else-if="current">
-      <div class="record-head">
-        <strong>{{ spec[p].name }}</strong
-        ><NTag size="small" :type="current.enabled ? 'success' : 'default'">{{
-          current.enabled ? "已启用" : "未启用"
-        }}</NTag
-        ><span class="section-meta">{{ labels[current.source] }}</span>
-      </div>
-      <p class="record-meta">{{ spec[p].help }}</p>
-      <NForm @submit.prevent="act('save')">
+      <NForm
+        class="soy-notify-form"
+        label-placement="top"
+        @submit.prevent="act('save')"
+      >
+        <NAlert type="info" :show-icon="true" class="soy-field-note">
+          {{ spec[p].help }} 提醒不会自动批准申请。
+        </NAlert>
+        <NFormItem label="凭据状态">
+          <NText depth="3">{{ labels[current.source] }}</NText>
+        </NFormItem>
         <template v-if="p === 'bark'">
           <NFormItem label="推送服务">
             <NRadioGroup
@@ -264,20 +283,21 @@ async function act(op) {
               }"
             />
           </NFormItem>
-          <p class="security-footnote">
+          <p class="soy-field-help">
             {{
               barkMode === "custom"
                 ? "只发到自建服务，不会回退到官方。地址不要带设备 Key 或 /push；修改时请同时填写地址和 Key。"
                 : "仅在此模式使用 api.day.app；请填写在官方服务注册的设备 Key。"
             }}
           </p>
-          <NCheckbox
-            v-model:checked="linkOn"
-            :disabled="frozen"
-            data-testid="bark-approval-link"
-          >
-            点击通知打开对应审批页
-          </NCheckbox>
+          <SettingItem class="soy-setting-row" label="点击通知打开对应审批页">
+            <NSwitch
+              v-model:value="linkOn"
+              :disabled="frozen"
+              data-testid="bark-approval-link"
+              aria-label="点击通知打开对应审批页"
+            />
+          </SettingItem>
           <NFormItem v-if="linkOn" label="管理站点 HTTPS 地址">
             <NInput
               v-model:value="linkOrigin"
@@ -292,7 +312,7 @@ async function act(op) {
               }"
             />
           </NFormItem>
-          <p v-if="linkOn" class="security-footnote">
+          <p v-if="linkOn" class="soy-field-help">
             启用后，当前管理入口路径（包括自定义路径）与申请记录 ID
             将发送给你选定的 Bark
             服务。请仅在信任该服务时开启。链接不含密码或授权凭证，必须登录后才能查看和批准。
@@ -327,23 +347,23 @@ async function act(op) {
               spellcheck: false,
             }"
         /></NFormItem>
-        <NCheckbox
-          v-model:checked="enabled"
-          :disabled="frozen"
-          data-testid="notify-enabled"
-          >有新申请时通过此渠道提醒我</NCheckbox
-        >
-        <div class="notify-actions">
+        <SettingItem class="soy-setting-row" label="有新申请时通过此渠道提醒我">
+          <NSwitch
+            v-model:value="enabled"
+            :disabled="frozen"
+            data-testid="notify-enabled"
+            aria-label="有新申请时通过此渠道提醒我"
+          />
+        </SettingItem>
+        <NSpace wrap :size="8" align="center" class="soy-notify-actions">
           <NButton
             type="primary"
             attr-type="submit"
-            size="large"
             :disabled="frozen"
             data-testid="notify-save"
             >保存设置</NButton
           >
           <NButton
-            size="large"
             :disabled="frozen || !current.configured || dirty"
             data-testid="notify-test"
             @click="act('test')"
@@ -363,9 +383,9 @@ async function act(op) {
             :disabled="frozen"
             >取消</NButton
           >
-        </div>
+        </NSpace>
       </NForm>
-      <p class="security-footnote">
+      <p class="soy-field-help">
         凭据不回显。测试按钮会使用已保存的凭据发送一条消息，即使尚未启用自动提醒。
       </p>
     </template>
@@ -386,3 +406,38 @@ async function act(op) {
     <NButton v-if="!loading && !current" @click="load">重新加载</NButton>
   </NCard>
 </template>
+
+<style scoped>
+.notify-settings-panel {
+  min-width: 0;
+  box-shadow: 0 1px 2px rgb(0 21 41 / 8%);
+}
+.soy-notify-tabs,
+.soy-notify-form {
+  max-width: 720px;
+}
+.soy-notify-form {
+  margin-top: 16px;
+}
+.soy-field-note,
+.soy-setting-row,
+.soy-field-help {
+  margin-block: 0 16px;
+}
+.soy-notify-actions {
+  margin-block: 16px 8px;
+}
+.soy-field-help {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+@media (max-width: 700px) {
+  .soy-setting-row {
+    gap: 8px;
+  }
+  .soy-field-help {
+    overflow-wrap: anywhere;
+  }
+}
+</style>

@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NDrawer } from "naive-ui";
 import AdminLayout from "./upstream/materials/src/libs/admin-layout/index.vue";
 import MenuToggler from "./MenuToggler.vue";
+import DarkModeContainer from "../soybean-chrome/DarkModeContainer.vue";
 import "./utilities.generated.css";
 import "./shell.css";
 
@@ -60,9 +61,9 @@ onBeforeUnmount(() => {
       scroll-el-id="aag-shell-scroll"
       :is-mobile="mobile"
       :fixed-top="true"
-      :header-height="mobile ? 56 : 68"
+      :header-height="56"
       :sider-visible="!mobile"
-      :sider-width="226"
+      :sider-width="220"
       :sider-collapsed-width="64"
       :tab-visible="false"
       :footer-visible="false"
@@ -70,7 +71,7 @@ onBeforeUnmount(() => {
       content-class="aag-soy-layout-content"
     >
       <template #header>
-        <div class="aag-soy-header">
+        <DarkModeContainer class="aag-soy-header">
           <NButton
             v-if="mobile"
             quaternary
@@ -102,7 +103,7 @@ onBeforeUnmount(() => {
           <div class="aag-soy-header-content">
             <slot name="header" :mobile="mobile" :collapsed="collapsed" />
           </div>
-        </div>
+        </DarkModeContainer>
       </template>
       <template #sider>
         <div

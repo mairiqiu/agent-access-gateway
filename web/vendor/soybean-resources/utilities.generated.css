@@ -1,0 +1,16 @@
+/* Generated with pinned Soybean v2.3.1 UnoCSS preset and card-wrapper shortcut. */
+.aag-soy-shell { --un-shadow-inset: ; --un-ring-offset-shadow: 0 0 rgb(0 0 0 / 0); --un-ring-shadow: 0 0 rgb(0 0 0 / 0); }
+/* layer: shortcuts */
+.aag-soy-shell .flex-col-stretch{display:flex;flex-direction:column;align-items:stretch;}
+.aag-soy-shell .flex-y-center{display:flex;align-items:center;}
+.aag-soy-shell .card-wrapper{border-radius:8px;--un-shadow:var(--un-shadow-inset) 0 1px 2px 0 var(--un-shadow-color, rgb(0 0 0 / 0.05));box-shadow:var(--un-ring-offset-shadow), var(--un-ring-shadow), var(--un-shadow);}
+/* layer: default */
+.aag-soy-shell .justify-between{justify-content:space-between;}
+.aag-soy-shell .gap-16px{gap:16px;}
+.aag-soy-shell .px-16px{padding-left:16px;padding-right:16px;}
+.aag-soy-shell .pb-4px{padding-bottom:4px;}
+.aag-soy-shell .pt-12px{padding-top:12px;}
+.aag-soy-shell .pt-8px{padding-top:8px;}
+.aag-soy-shell .text-16px{font-size:16px;}
+.aag-soy-shell .text-30px{font-size:30px;}
+.aag-soy-shell .text-white{--un-text-opacity:1;color:rgb(255 255 255 / var(--un-text-opacity));}
