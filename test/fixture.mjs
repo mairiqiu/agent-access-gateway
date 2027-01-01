@@ -56,21 +56,31 @@ export async function migrate(db) {
   }
 }
 
-export function browser(fetcher, origin, session = null) {
+export const defaultConsole = "/console";
+export function browser(
+  fetcher,
+  origin,
+  session = null,
+  consolePath = defaultConsole,
+) {
   return async (route, body, headers = {}) =>
-    fetcher(origin + route, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        ...(body === undefined
-          ? {}
-          : { "Content-Type": "application/json", Origin: origin }),
-        ...(session
-          ? { Cookie: session.cookie, "X-AAG-CSRF": session.csrf }
-          : {}),
-        ...headers,
+    fetcher(
+      origin +
+        (/^\/(?:auth|admin)\//.test(route) ? consolePath + route : route),
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(body === undefined
+            ? {}
+            : { "Content-Type": "application/json", Origin: origin }),
+          ...(session
+            ? { Cookie: session.cookie, "X-AAG-CSRF": session.csrf }
+            : {}),
+          ...headers,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    );
 }
 
 export async function sessionFrom(response, status) {
@@ -102,9 +112,19 @@ export async function sessionFrom(response, status) {
   return { cookie, csrf: out.csrf };
 }
 
-export async function loginOwner(fetcher, origin, password) {
+export async function loginOwner(
+  fetcher,
+  origin,
+  password,
+  consolePath = defaultConsole,
+) {
   return sessionFrom(
-    await browser(fetcher, origin)("/auth/login", { password }),
+    await browser(
+      fetcher,
+      origin,
+      null,
+      consolePath,
+    )("/auth/login", { password }),
     200,
   );
 }

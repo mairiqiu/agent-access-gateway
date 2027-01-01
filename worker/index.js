@@ -42,6 +42,47 @@ const security = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 };
+// A public listener deliberately reveals no project or authentication metadata.
+// The management location is a convenience/privacy setting, never a credential.
+const DEFAULT_ADMIN_PATH = "/console";
+const publicHome =
+  '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Welcome</title></head><body><h1>Welcome</h1></body></html>';
+const reservedAdminPaths = new Set(["/api", "/auth", "/admin", "/ui"]);
+const devicePaths = new Set([
+  "/api/challenge",
+  "/api/request",
+  "/api/enroll",
+  "/api/lookup",
+  "/api/consume",
+  "/api/result",
+]);
+const authPaths = new Set([
+  "/auth/status",
+  "/auth/login",
+  "/auth/logout",
+  "/auth/logout-all",
+]);
+const managementPaths = new Set([
+  "/admin/state",
+  "/admin/agent",
+  "/admin/device",
+  "/admin/enable",
+  "/admin/decision",
+]);
+function adminPath(env) {
+  if (env.ADMIN_PATH === undefined) return DEFAULT_ADMIN_PATH;
+  const value = env.ADMIN_PATH;
+  // Single ASCII path segment; no decoding, trimming, or fallback if invalid.
+  // An invalid custom setting never reopens the default URL.
+  if (
+    typeof value !== "string" ||
+    value.trim() !== value ||
+    !/^\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ||
+    reservedAdminPaths.has(value.toLowerCase())
+  )
+    return null;
+  return value;
+}
 const send = (v, status = 200) =>
   new Response(v == null ? null : JSON.stringify(v), {
     status,
@@ -168,7 +209,7 @@ const login =
   "SELECT 1 FROM grants l WHERE l.action='login' AND l.agent=g.agent AND l.device=g.device AND l.state='allowed' AND l.until>unixepoch() AND l.id=g.parent";
 const enabled =
   "EXISTS(SELECT 1 FROM agents a WHERE a.id=g.agent AND a.enabled=1) AND EXISTS(SELECT 1 FROM devices d WHERE d.id=g.device AND d.enabled=1 AND d.cred_hash IS NOT NULL)";
-async function notify(env, origin) {
+async function notify(env, origin, consolePath) {
   if (!env.BARK_DEVICE_KEY) return;
   const r = await fetch("https://api.day.app/push", {
     method: "POST",
@@ -177,8 +218,11 @@ async function notify(env, origin) {
     body: JSON.stringify({
       device_key: env.BARK_DEVICE_KEY,
       title: "Agent 授权请求",
-      body: "打开你的审批页核对请求。",
-      url: origin + "/",
+      body: "请打开已收藏的审批页核对请求。",
+      // A custom management address is private; do not transmit it to Bark.
+      ...(consolePath === DEFAULT_ADMIN_PATH
+        ? { url: origin + DEFAULT_ADMIN_PATH }
+        : {}),
     }),
     signal: AbortSignal.timeout(3500),
   });
@@ -186,9 +230,15 @@ async function notify(env, origin) {
 }
 async function route(req, env, ctx) {
   const url = new URL(req.url),
-    p = url.pathname,
+    requestPath = url.pathname,
     origin = url.origin,
     m = req.method;
+  const consolePath = adminPath(env);
+  const localPath =
+    consolePath &&
+    (requestPath === consolePath || requestPath.startsWith(consolePath + "/"))
+      ? requestPath.slice(consolePath.length)
+      : null;
   if (
     url.protocol !== "https:" &&
     !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
@@ -196,25 +246,42 @@ async function route(req, env, ctx) {
     fail(403, "HTTPS required");
   if (req.headers.has("Origin") && req.headers.get("Origin") !== origin)
     fail(403, "cross-origin request");
-  if (m === "GET" && p === "/") {
+  if ((m === "GET" || m === "HEAD") && requestPath === "/")
+    return str(m === "HEAD" ? null : publicHome, "text/html; charset=utf-8");
+  if (m === "GET" && (localPath === "" || localPath === "/")) {
     // css-render may create dynamic style elements only with this document's
     // fresh style nonce. No unsafe-inline or unsafe-eval, including scripts.
     const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
-    return new Response(home.replace("__AAG_STYLE_NONCE__", nonce), {
-      headers: {
-        ...security,
-        "Content-Security-Policy": security["Content-Security-Policy"].replace(
-          "style-src 'self'",
-          "style-src 'self' 'nonce-" + nonce + "'",
-        ),
-        "Content-Type": "text/html; charset=utf-8",
+    return new Response(
+      home
+        .replaceAll("__AAG_ADMIN_PATH__", consolePath)
+        .replace("__AAG_STYLE_NONCE__", nonce),
+      {
+        headers: {
+          ...security,
+          "Content-Security-Policy": security[
+            "Content-Security-Policy"
+          ].replace(
+            "style-src 'self'",
+            "style-src 'self' 'nonce-" + nonce + "'",
+          ),
+          "Content-Type": "text/html; charset=utf-8",
+        },
       },
-    });
+    );
   }
-  if (m === "GET" && p === "/ui.js")
+  if (m === "GET" && localPath === "/ui.js")
     return str(ui, "application/javascript; charset=utf-8");
-  if (m === "GET" && p === "/ui.css")
+  if (m === "GET" && localPath === "/ui.css")
     return str(css, "text/css; charset=utf-8");
+  const isOwnerRoute =
+    localPath !== null &&
+    (authPaths.has(localPath) || managementPaths.has(localPath));
+  const isDeviceRoute = m === "POST" && devicePaths.has(requestPath);
+  // Return the same generic response for unknown, old or disabled paths.
+  // Do not even touch the database before rejecting unknown public requests.
+  if (!isOwnerRoute && !isDeviceRoute) fail(404, "not found");
+  const p = isOwnerRoute ? localPath : requestPath;
   // Use a primary-consistent D1 session per request. Revocation must not depend on a replica or cache.
   const db = env.DB.withSession ? env.DB.withSession("first-primary") : env.DB;
   const q = (sql, ...args) => db.prepare(sql).bind(...args);
@@ -379,7 +446,7 @@ async function route(req, env, ctx) {
     if (!ready)
       fail(409, "already pending, rate limited, or login approval required");
     if (r[1].meta.changes && env.BARK_DEVICE_KEY)
-      ctx.waitUntil(notify(env, origin).catch(() => {}));
+      ctx.waitUntil(notify(env, origin, consolePath).catch(() => {}));
     return send(ready, r[1].meta.changes ? 201 : 200);
   }
   if (p === "/api/enroll") {
@@ -456,10 +523,19 @@ export default {
     } catch (err) {
       const known =
         Number.isInteger(err.code) && err.code >= 400 && err.code <= 599;
-      return send(
+      const resp = send(
         { error: known ? err.message : "service unavailable" },
         known ? err.code : 503,
       );
+      if (
+        known &&
+        err.code === 429 &&
+        Number.isInteger(err.retryAfter) &&
+        err.retryAfter >= 1 &&
+        err.retryAfter <= 900
+      )
+        resp.headers.set("Retry-After", String(err.retryAfter));
+      return resp;
     }
   },
 };

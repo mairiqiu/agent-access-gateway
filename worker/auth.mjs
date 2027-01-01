@@ -3,7 +3,8 @@
 // create the private, random server keys; none of these keys go to clients.
 const E = new TextEncoder();
 const TTL = 43200; // absolute twelve hours; no idle extension
-const WINDOW = 300;
+const WINDOW = 900; // per-source, fixed window beginning at first attempt
+const MAX_ATTEMPTS = 5;
 const tokenRE = /^[A-Za-z0-9_-]{43}$/;
 const b64u = (bytes) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -128,36 +129,127 @@ export async function requireOwner(req, env, db, origin, write = false) {
   }
   return s;
 }
+// Cloudflare sets CF-Connecting-IP at the public edge. Never trust user
+// supplied X-Forwarded-For/X-Real-IP. Absent/malformed sources share a bucket.
+// Group IPv6 by /64 to stop trivial evasion by changing the interface suffix.
+function sourceIP(req) {
+  const raw = req.headers.get("CF-Connecting-IP") || "";
+  if (!raw || raw.length > 64 || !/^[0-9A-Fa-f:.]+$/.test(raw))
+    return "unknown";
+  if (!raw.includes(":")) {
+    const octets = raw.split(".");
+    if (
+      octets.length !== 4 ||
+      octets.some((x) => !/^(0|[1-9][0-9]{0,2})$/.test(x) || Number(x) > 255)
+    )
+      return "unknown";
+    return "v4:" + octets.join(".");
+  }
+  try {
+    // URL parsing canonicalizes legal IPv6 spelling, including embedded IPv4.
+    const text = new URL("http://[" + raw + "]").hostname.slice(1, -1);
+    const halves = text.split("::");
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves[1] ? halves[1].split(":") : [];
+    const groups =
+      halves.length === 2
+        ? [
+            ...left,
+            ...Array(8 - left.length - right.length).fill("0"),
+            ...right,
+          ]
+        : left;
+    if (groups.length !== 8 || groups.some((x) => !/^[0-9a-f]{1,4}$/.test(x)))
+      return "unknown";
+    const values = groups.map((x) => parseInt(x, 16));
+    // IPv4 mapped addresses are the same source as their dotted quad.
+    if (values.slice(0, 5).every((v) => v === 0) && values[5] === 0xffff)
+      return (
+        "v4:" +
+        [values[6] >> 8, values[6] & 255, values[7] >> 8, values[7] & 255].join(
+          ".",
+        )
+      );
+    return (
+      "v6-64:" +
+      values
+        .slice(0, 4)
+        .map((v) => v.toString(16))
+        .join(":")
+    );
+  } catch {
+    return "unknown";
+  }
+}
 async function limit(req, db, key) {
-  // Count global requests before per-source state. Until the first successful
-  // login there is intentionally no stored key; source IDs are hashed then,
-  // rather than derived from the password. No raw IP is stored.
+  // Reserve before checking password. The primary-consistent D1 upsert is
+  // atomic, so parallel requests cannot all read the same remaining quota.
+  // After successful authentication the source bucket is reset in the same
+  // transaction as the session issuance. A denied retry never extends expiry.
+  const msg = "aag/owner-rate/2\0" + sourceIP(req);
+  const source = key ? await mac(key, msg) : await digest(msg);
+  const bucket = "login:v2:source:" + source;
   const sql = `INSERT INTO owner_attempts(bucket,started,count) VALUES(?,unixepoch(),1)
  ON CONFLICT(bucket) DO UPDATE SET
  started=CASE WHEN started<=unixepoch()-? THEN unixepoch() ELSE started END,
  count=CASE WHEN started<=unixepoch()-? THEN 1 ELSE count+1 END
- WHERE count<? OR started<=unixepoch()-? RETURNING count`;
-  const take = async (bucket, max) =>
-    one(db, sql, bucket, WINDOW, WINDOW, max, WINDOW);
-  if (!(await take("login:global", 40)))
-    fail(429, "too many attempts; try again in five minutes");
-  const ip = (req.headers.get("CF-Connecting-IP") || "unknown").slice(0, 128),
-    msg = "aag/owner-rate/1\0" + ip;
-  const source = key ? await mac(key, msg) : await digest(msg);
-  if (!(await take("login:source:" + source, 8)))
-    fail(429, "too many attempts; try again in five minutes");
+ WHERE count<? OR started<=unixepoch()-? RETURNING started,count`;
+  const slot = await one(db, sql, bucket, WINDOW, WINDOW, MAX_ATTEMPTS, WINDOW);
+  if (!slot) {
+    const row = await one(
+      db,
+      "SELECT max(1, started+?-unixepoch()) AS remaining FROM owner_attempts WHERE bucket=?",
+      WINDOW,
+      bucket,
+    );
+    const remaining = Math.min(WINDOW, Math.max(1, row?.remaining ?? 1));
+    throw Object.assign(new Error("too many attempts; try again later"), {
+      code: 429,
+      retryAfter: remaining,
+    });
+  }
+  // No site-wide login lock: one source cannot exhaust another owner's quota.
+  // Old short-lived buckets, including obsolete v1 rows, are pruned on use.
   await query(
     db,
     "DELETE FROM owner_attempts WHERE started<=unixepoch()-?",
     WINDOW * 2,
   ).run();
+  return { bucket, count: slot.count };
 }
-async function issue(req, env, db, send, row) {
+async function recordAuthFailure(db, slot) {
+  // At most one anonymized failure and one lockout warning per window across
+  // all sources. A flood cannot insert an unbounded volume of audit events,
+  // nor does the audit marker limit unrelated logins.
+  if (slot.count !== 1 && slot.count !== MAX_ATTEMPTS) return;
+  const detail = slot.count === 1 ? "login-failed" : "login-throttled";
+  const marker = "login:v2:audit:" + detail;
+  await db.batch([
+    query(
+      db,
+      `INSERT INTO events(at,kind,subject,detail) SELECT unixepoch(),'owner','owner',?
+       WHERE NOT EXISTS(SELECT 1 FROM owner_attempts WHERE bucket=? AND started>unixepoch()-?)`,
+      detail,
+      marker,
+      WINDOW,
+    ),
+    query(
+      db,
+      `INSERT INTO owner_attempts(bucket,started,count) VALUES(?,unixepoch(),1)
+       ON CONFLICT(bucket) DO UPDATE SET started=unixepoch(),count=1
+       WHERE started<=unixepoch()-?`,
+      marker,
+      WINDOW,
+    ),
+  ]);
+}
+async function issue(req, env, db, send, row, slot) {
   const token = rand(),
     hash = await digest(token),
     gen = await generation(row, env);
   const prev = cookieToken(req);
   const ops = [
+    query(db, "DELETE FROM owner_attempts WHERE bucket=?", slot.bucket),
     query(
       db,
       "DELETE FROM owner_sessions WHERE expires<=unixepoch() OR generation<>?",
@@ -206,13 +298,15 @@ export async function authRoute(req, env, db, path, origin, { send, body }) {
         "ADMIN_PASSWORD is missing or does not meet password requirements",
       );
     const prior = await keys(db);
-    await limit(req, db, prior?.session_key);
+    const slot = await limit(req, db, prior?.session_key);
     const b = await body(req);
     if (
       !validPassword(b.password) ||
       !equal(await digest(b.password), await digest(env.ADMIN_PASSWORD))
-    )
-      fail(401, "invalid password");
+    ) {
+      await recordAuthFailure(db, slot);
+      fail(401, "invalid credentials");
+    }
     // First successful login creates both distinct random keys in one SQL
     // statement. Concurrent successful logins use the same committed keys.
     if (!prior)
@@ -224,7 +318,7 @@ export async function authRoute(req, env, db, path, origin, { send, body }) {
       ).run();
     const row = await keys(db);
     if (!row) fail(503, "authorization center unavailable");
-    return issue(req, env, db, send, row);
+    return issue(req, env, db, send, row, slot);
   }
   const s = await requireOwner(req, env, db, origin, true);
   const all = path === "/auth/logout-all";

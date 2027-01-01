@@ -11,11 +11,11 @@
 | /api/consume | 设备 Bearer | {device,action:"root-status"}；返回 {id} 或空 204，一笔许可只能领取一次 |
 | /api/result | 设备 Bearer | {device,id,success}；只上报布尔结果，不发送命令输出 |
 
-管理认证与设备 Bearer 完全分离：
+管理认证与设备 Bearer 完全分离。下列浏览器专用路由均相对于管理路径（默认 /console，例如 /console/auth/login；若设置合法 ADMIN_PATH 则替换前缀）。根网址、旧的无前缀接口不暴露登录状态；Go 设备与请求者的 /api/* 协议不变：
 - GET /auth/status 返回 `{configured,authenticated,csrf?}`；仅会话有效时返回 CSRF 值。缺少合格的 `ADMIN_PASSWORD` Worker Secret 时锁定，无注册或初始化接口。
 - POST /auth/login 输入 `{password}`，必须同源且密码匹配 Worker Secret，返回 `{ok:true,csrf}` 和 12h `__Host-aag` HttpOnly/Secure/SameSite=Strict Cookie。首次成功登录原子生成内部独立随机 key；D1 不保存所选密码。浏览器刷新可通过 status 恢复会话。
 - POST /auth/logout 撤销当前会话；POST /auth/logout-all 撤销全部管理员会话。需 Cookie、同源 Origin 头和 `X-AAG-CSRF` 等于当前会话 CSRF 值。所有管理 POST 同样要求三者；管理 GET 只接受有效 Cookie。服务端只存会话摘要和私有代际标签，新密码对应的标签与旧会话不符，切勿复用旧密码。
-- 登录限制每来源每 5 分钟最多 8 次、全站最多 40 次；错误及限流不记录原密码。
+- 登录限制：每来源 IPv4 / IPv6 /64 的 15 分钟固定窗口内最多 5 次尝试，成功则重置。并发原子占位，超限 429 加剩余秒数 Retry-After，不延长窗口、不全站锁定；仅采信 Cloudflare 边缘的 CF-Connecting-IP。失败与达到限流的告警分别每 15 分钟最多一条匿名审计，不记录原密码、原始 IP 或管理路径。
 
 GET /admin/state 返回最近请求、设备、公钥和审计；POST /admin/agent、/admin/device、/admin/enable、/admin/decision 分别负责登记、注册、停用及批准/拒绝/撤销。前端为可读实例。注册令牌不进入 URL/审计。
 

@@ -184,6 +184,17 @@ function establishSession(j) {
   authState.value = "authenticated";
   loginError.value = "";
 }
+// The server's validated management prefix is provided only by the console
+// document. No absolute public admin location is built into the JavaScript.
+const adminBase = document.querySelector(
+  'meta[name="aag-admin-path"]',
+)?.content;
+if (
+  !adminBase ||
+  adminBase.trim() !== adminBase ||
+  !/^\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(adminBase)
+)
+  throw Error("Invalid management document.");
 async function api(path, payload) {
   const rev = epoch,
     mutate = payload !== undefined,
@@ -196,7 +207,7 @@ async function api(path, payload) {
   }
   let r;
   try {
-    r = await fetch(path, {
+    r = await fetch(adminBase + path, {
       method: mutate ? "POST" : "GET",
       headers,
       credentials: "same-origin",
@@ -217,8 +228,14 @@ async function api(path, payload) {
       setAuth("login", "登录已失效，请重新登录。");
       e.expired = true;
     }
-    if (r.status === 429) e.message = "尝试次数过多，请 5 分钟后再试。";
-    else if (admin && r.status === 409)
+    if (r.status === 429) {
+      const retry = Number(r.headers.get("Retry-After"));
+      const minutes =
+        Number.isInteger(retry) && retry > 0 && retry <= 900
+          ? Math.ceil(retry / 60)
+          : 15;
+      e.message = "尝试次数过多，请 " + minutes + " 分钟后再试。";
+    } else if (admin && r.status === 409)
       e.message = "状态已变化或对象已存在，请刷新后确认。";
     else if (admin && r.status === 400) e.message = "输入格式不正确，请检查。";
     else if (admin && r.status === 403)

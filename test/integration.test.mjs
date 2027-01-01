@@ -136,7 +136,7 @@ test("authenticated request → owner decision → direct device lookup; one-sho
     lookup,
   } = t;
   try {
-    const limit = await mf.dispatchFetch(ORIGIN + "/admin/state");
+    const limit = await mf.dispatchFetch(ORIGIN + "/console/admin/state");
     assert.equal(limit.status, 401);
     assert.equal(
       (
@@ -251,7 +251,7 @@ test("authenticated request → owner decision → direct device lookup; one-sho
     const state = await (await t.ownerBrowser("/admin/state")).json();
     assert(state.audit.some((x) => x.detail === "consumed/ok"));
     assert(!JSON.stringify(state).includes(first.credential));
-    const home = await mf.dispatchFetch(ORIGIN + "/");
+    const home = await mf.dispatchFetch(ORIGIN + "/console");
     assert.equal(home.status, 200);
     const policy = home.headers.get("Content-Security-Policy");
     assert.match(policy, /(?:^|; )script-src 'self'(?:;|$)/);
@@ -266,10 +266,10 @@ test("authenticated request → owner decision → direct device lookup; one-sho
         '<meta name="aag-style-nonce" content="' + nonce + '">',
       ),
     );
-    const home2 = await mf.dispatchFetch(ORIGIN + "/");
+    const home2 = await mf.dispatchFetch(ORIGIN + "/console");
     assert.notEqual(home2.headers.get("Content-Security-Policy"), policy);
 
-    const browserScript = await mf.dispatchFetch(ORIGIN + "/ui.js");
+    const browserScript = await mf.dispatchFetch(ORIGIN + "/console/ui.js");
     assert.equal(browserScript.status, 200);
     new vm.Script(await browserScript.text());
     assert(
