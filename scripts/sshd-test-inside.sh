@@ -3,6 +3,9 @@
 set -Eeuo pipefail
 [[ $EUID == 0 && -f /.dockerenv && -r /AAG_DISPOSABLE_TEST_IMAGE && $(cat /AAG_DISPOSABLE_TEST_IMAGE) == ephemeral-aag-test && -e /test/aag ]] || { echo 'Not the disposable test container.' >&2; exit 2; }
 umask 077
+stage=bootstrap
+trap 'echo "FAIL at stage=$stage line=$LINENO status=$?" >&2; if [[ -f /run/aag-fixture/sshd.log ]]; then tail -30 /run/aag-fixture/sshd.log >&2; fi' ERR
+step(){ stage=$1; echo "TEST: $stage"; }
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 w=/run/aag-fixture; install -d "$w" /run/sshd /etc/ssh/sshd_config.d
 getent passwd agent >/dev/null && { echo 'unexpected preexisting identity'; exit 1; }
@@ -36,23 +39,47 @@ awk '{print "[127.0.0.1]:2222 " $1" "$2}' "$w/host.pub" > "$w/known_hosts"
 SSH=(ssh -F /dev/null -p 2222 -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o ConnectionAttempts=1 -o ConnectTimeout=4 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$w/known_hosts")
 owner(){ "${SSH[@]}" -i "$w/owner" fixture-owner@127.0.0.1 'printf owner'; }
 deny(){ if "$@" >"$w/denied.out" 2>&1; then echo 'Expected denial.' >&2; exit 1; fi; }
+step original-owner-login
 [[ $(owner) == owner ]]
 sha=$(sha256sum /test/aag | cut -d' ' -f1)
 INSTALL=(bash /test/install/linux.sh install --binary /test/aag --sha256 "$sha" --admin fixture-owner)
 # No Include => installer must fail effective-config validation AND roll back resources.
+step rollback-missing-ssh-include
 deny "${INSTALL[@]}"
+grep -Fq "effective configuration differs" "$w/denied.out" || { cat "$w/denied.out" >&2; exit 1; }
 deny getent passwd agent
 deny getent passwd aag-lookup
 [[ ! -e /etc/ssh/sshd_config.d/00-agent-access-gateway.conf && ! -e /usr/local/libexec/aag ]]
 [[ $(owner) == owner ]]
 printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >>/etc/ssh/sshd_config
+# Even an explicitly named privilege (or a catch-all privilege) must block install.
+for principal in agent aag-lookup; do
+ step "rollback-existing-sudo-rule-$principal"
+ printf '%s ALL=(root) NOPASSWD: /usr/bin/id\n' "$principal" >/etc/sudoers.d/aag-fixture-rule
+ chmod 0440 /etc/sudoers.d/aag-fixture-rule
+ visudo -c >/dev/null
+ deny "${INSTALL[@]}"
+ grep -Fq "$principal has a sudo rule" "$w/denied.out" || { cat "$w/denied.out" >&2; exit 1; }
+ deny getent passwd agent
+ deny getent passwd aag-lookup
+ [[ ! -e /etc/ssh/sshd_config.d/00-agent-access-gateway.conf && ! -e /usr/local/libexec/aag ]]
+ rm -- /etc/sudoers.d/aag-fixture-rule
+done
+step install-and-verify
 "${INSTALL[@]}"
 bash /test/install/linux.sh verify --admin fixture-owner
 deny "${INSTALL[@]}"   # Never silently adopt the account created on first install.
 [[ $(owner) == owner && $(id -Gn agent) == agent ]]
-deny sudo -n -l -U agent
+for principal in agent aag-lookup; do
+ # sudo's full listing may exit 0 with no privileges. Assert semantic denial
+ # and independently check harmless specific-command policy (never run as root).
+ listed=$(LC_ALL=C sudo -n -l -U "$principal" 2>&1) || :
+ printf '%s\n' "$listed" | grep -Fxq "User $principal is not allowed to run sudo on $(hostname -s)."
+ deny sudo -n -l -U "$principal" /usr/bin/id -u
+done
 # Fresh approved/not-approved device-oracle fixture only. The rest is the *actual*
 # production binary, trusted HTTPS client, sshd, prod Match rules and separate UIDs.
+step trusted-tls-oracle
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=isolated sshd fixture' -addext 'subjectAltName=IP:127.0.0.1' \
  -addext 'basicConstraints=critical,CA:TRUE' -keyout "$w/tls.key" -out "$w/tls.crt" >/dev/null 2>&1
 install -m 0644 "$w/tls.crt" /usr/local/share/ca-certificates/aag-fixture.crt
@@ -85,16 +112,23 @@ for i in {1..60}; do [[ ! -e $w/ready ]] || break; sleep .05; done
 install -d -m 0755 /var/empty/aag-agent/.ssh
 install -m 0644 "$w/wrong.pub" /var/empty/aag-agent/.ssh/authorized_keys
 connect(){ "${SSH[@]}" -i "$w/$1" agent@127.0.0.1 "${2:-status}"; }
+step login-denied-before-approval
 deny connect allowed status
 touch "$w/approved"
+step wrong-key-still-denied
 deny connect wrong status
+step approved-real-ssh-session
 connect allowed status >/dev/null || { tail -40 "$w/sshd.log" >&2; exit 1; }
+step disallowed-command
 deny connect allowed unsupported
+step revoke-and-regrant
 rm -- "$w/approved"; deny connect allowed status
 touch "$w/approved"; connect allowed status >/dev/null
+step device-offline-denial
 kill "$oracle"; wait "$oracle" || :
 deny connect allowed status
 [[ $(owner) == owner ]]
+step uninstall-owner-still-works
 rm -f /var/empty/aag-agent/.ssh/authorized_keys; rmdir /var/empty/aag-agent/.ssh
 bash /test/install/linux.sh uninstall --admin fixture-owner
 [[ $(owner) == owner && ! -e /usr/local/libexec/aag && $(stat -c '%U:%G:%a' /etc/agent-access-gateway/device.json) == root:root:600 ]]

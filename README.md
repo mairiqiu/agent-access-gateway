@@ -51,4 +51,4 @@ CGO_ENABLED=0 go build -o bin/aag ./cmd/aag
 bash scripts/sshd-test-docker.sh "$PWD/bin/aag"
 ```
 
-`aagfixture` 只用于回环测试，**不发布**。PR 不接触部署凭据；发布必须通过 CI，版本 tag 从 main 产生。生产前做设备兼容性检查、配置备份和独立安全审查。本仓库不包含任何真实主机、凭据或客户信息。
+`aagfixture` 只用于回环测试，**不发布**。PR 不接触部署凭据；发布必须通过 CI。普通 main push 只验证（并按显式开关部署 Worker）；发布者须另交一次只改 `.release/request.json` 的单独 main 提交，内容如 `{"version":"0.1.0"}`，版本须匹配 package.json 和 Go CLI。成功构建后由 Actions 创建 tag 和 Release；已有同提交完整版本则不修改。生产前做设备兼容性检查、配置备份和独立安全审查。本仓库不包含任何真实主机、凭据或客户信息。

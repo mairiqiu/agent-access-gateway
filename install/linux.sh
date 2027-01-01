@@ -98,6 +98,28 @@ REQUIRED
  done < <(grep -E '^(acceptenv|setenv) ' <<<"$output" || :)
  done
 }
+# sudo -l -U target asks whether ROOT can list that target's privileges; sudo
+# 1.9.16p2 display_privs() returns success even for "User ... is not allowed".
+# Check the entire C-locale denial, not simply the process status. Refuse any
+# matching rule (even a future/negative rule), ambiguous output, or policy error.
+# NSS external sudoers backends may be unavailable and cannot be proven by this check.
+checksudopolicy(){
+ local account listed rc sources
+ command -v sudo >/dev/null || return 0
+ command -v visudo >/dev/null || fail 'installed sudo lacks visudo; review locally'
+ sources=$(awk -F: '/^[[:space:]]*sudoers[[:space:]]*:/ {print $2}' /etc/nsswitch.conf)
+ [[ -z $sources || $sources =~ ^[[:space:]]*files[[:space:]]*$ ]] || fail 'external/complex sudoers NSS policy; review locally'
+ visudo -c >/dev/null 2>&1 || fail 'sudoers validation failed; review locally'
+ for account in agent aag-lookup; do
+   rc=0
+   listed=$(LC_ALL=C COLUMNS=4096 sudo -n -l -U "$account" 2>&1) || rc=$?
+   if [[ ( $rc == 0 || $rc == 1 ) && $listed =~ ^User[[:space:]]$account[[:space:]]is[[:space:]]not[[:space:]]allowed[[:space:]]to[[:space:]]run[[:space:]]sudo[[:space:]]on[[:space:]][a-zA-Z0-9._:-]+\.$ && $listed != *$'\n'* ]]; then
+     continue
+   fi
+   # Never print actual sudo policy (may include private infrastructure paths).
+   fail "$account has a sudo rule or ambiguous sudo policy (listing status $rc); review sudo -l -U locally"
+ done
+}
 admin_cfg(){ for addr in 127.0.0.1 192.0.2.1 2001:db8::1; do effective "$admin" "$addr"; done; }
 record(){ [[ -f $state/installed && ! -L $state/installed ]] || fail 'no trusted install record'; trusted "$state/installed"; }
 managed(){ record
@@ -106,7 +128,7 @@ managed(){ record
  [[ $(id -u agent) == "$(cat "$state/agent.uid")" && $(id -u aag-lookup) == "$(cat "$state/lookup.uid")" ]] || fail 'managed uid changed'
  [[ $(id -Gn agent) == agent && $(id -Gn aag-lookup) == aag-lookup ]] || fail 'unexpected supplementary groups'
 }
-if [[ $mode == verify ]]; then managed; checkeff; echo 'Validated current configuration (not proof of server reload or host security).'; exit 0; fi
+if [[ $mode == verify ]]; then managed; checksudopolicy; checkeff; echo 'Validated current configuration (not proof of server reload or host security).'; exit 0; fi
 if [[ $mode == uninstall ]]; then
  managed; before=$(admin_cfg)
  # Never remove the restriction while a usable agent account still exists.
@@ -167,8 +189,7 @@ install -o root -g root -m 0600 "$here/agent-match.conf" "$state/drop.backup"
 [[ $(hash "$state/drop.backup") == 941fd970d15450678366d77e22375e33b7f32b0d4c5040d215e99845cd8664ee ]] || fail 'unverified companion SSH drop-in; obtain the matching release'
 install -o root -g root -m 0644 "$state/drop.backup" "$drop"; made_drop=1
 [[ $(id -Gn agent) == agent && $(id -Gn aag-lookup) == aag-lookup ]] || fail 'unexpected supplementary groups'
-# Never inherit catch-all sudo rules, including NOPASSWD; sudo -l nonzero means no listed commands.
-if command -v sudo >/dev/null && sudo -n -l -U agent >/dev/null 2>&1; then fail 'agent already matches a sudo policy; resolve locally'; fi
+checksudopolicy
 sshdcheck; checkeff
 [[ $(admin_cfg) == "$before" ]] || fail 'admin sshd configuration would change'
 id -u agent > "$state/agent.uid"; id -u aag-lookup > "$state/lookup.uid"
