@@ -1,0 +1,208 @@
+{
+  "contract": "aag-hub/2.0-candidate.2",
+  "pair": "POST /api/v2/pair : {name,public_key,matching_code} -> 202 {device_id,status,hub_public_key}; duplicate key idempotent (no expiry reset, revoked never reactivated).",
+  "host": {
+    "prefix": "POST /api/v2/host/",
+    "request_fields_common": ["device_id", "nonce", "issued_at"],
+    "signed_response_common": ["device_id", "nonce", "status"],
+    "routes": {
+      "status": {
+        "request": [],
+        "response": ["status"]
+      },
+      "key-check": {
+        "request": ["fingerprint"],
+        "response": ["agent_id", "fingerprint", "status:trusted"]
+      },
+      "session-open": {
+        "request": ["fingerprint", "resume_session_id?"],
+        "response": [
+          "session_id",
+          "agent_id",
+          "fingerprint",
+          "workspace",
+          "expires_at",
+          "status:pending|active"
+        ]
+      },
+      "lease": {
+        "request": ["session_id"],
+        "response": [
+          "session_id",
+          "agent_id",
+          "fingerprint",
+          "workspace",
+          "expires_at",
+          "status:active|pending",
+          "lease_until?",
+          "grants?"
+        ]
+      },
+      "request": {
+        "request": [
+          "session_id",
+          "kind:directory|command",
+          "resource_id",
+          "mode:ro|rw|once",
+          "ttl_seconds"
+        ],
+        "response": [
+          "session_id",
+          "request_id",
+          "status:pending|approved",
+          "expires_at"
+        ]
+      },
+      "consume": {
+        "request": ["session_id", "request_id"],
+        "response": [
+          "session_id",
+          "agent_id",
+          "fingerprint",
+          "request_id",
+          "resource_id",
+          "action:fixture-stat",
+          "expires_at",
+          "status:consumed"
+        ]
+      },
+      "outcome": {
+        "request": [
+          "session_id",
+          "kind:session|directory|command",
+          "subject_id",
+          "result",
+          "resource_id?",
+          "mode?",
+          "action?"
+        ],
+        "response": [
+          "session_id",
+          "kind",
+          "subject_id",
+          "result",
+          "recorded_at",
+          "status:recorded"
+        ],
+        "binding": "session/stopped (subject_id=session_id) only after authorized session revoked/expired; directory/mounted|removed (subject_id=request_id + immutable resource_id and mode) requires granted scope; command/completed|failed (subject_id=request_id + resource_id + fixture-stat action) requires already consumed. No arbitrary text, command output, client timestamps, or admin-written report. Retry with fresh nonce; identical fact is idempotent, contradictory final facts rejected. Terminal facts only may still be received from a known revoked device, conferring no authority."
+      }
+    }
+  },
+  "admin": {
+    "prefix": "/api/v2/admin/",
+    "list": "GET /{devices,agents,resources,policies,sessions,requests,audit}?cursor=&limit=50&status= -> {items,next_cursor}",
+    "decide": "POST /devices/:id/{approve,reject,revoke}, /agents/:id/revoke, /sessions/:id/{approve,reject,revoke}, /requests/:id/{approve,reject,revoke}; empty JSON {}. Mutation response {id,status}.",
+    "create": {
+      "POST /agents": ["name", "public_key"],
+      "POST /resources": [
+        "device_id",
+        "name",
+        "kind",
+        "path?",
+        "action?",
+        "max_mode",
+        "max_ttl_seconds"
+      ],
+      "POST /policies": [
+        "device_id",
+        "agent_id",
+        "kind",
+        "mode",
+        "resource_id|null",
+        "effect",
+        "max_ttl_seconds"
+      ],
+      "DELETE /resources/:id or /policies/:id": "soft disable, revoke affected authorizations; {id,status}",
+      "GET /pairing": "{configured}",
+      "POST /pairing": "{generate:true} or {matching_code}; -> {configured:true,matching_code?} generated result shown once"
+    },
+    "row_shapes": {
+      "devices": [
+        "id",
+        "name",
+        "fingerprint",
+        "status",
+        "created_at",
+        "expires_at"
+      ],
+      "agents": ["id", "name", "fingerprint", "status", "created_at"],
+      "resources": [
+        "id",
+        "device_id",
+        "name",
+        "kind",
+        "path",
+        "mount_path",
+        "action",
+        "max_mode",
+        "max_ttl_seconds",
+        "status",
+        "created_at"
+      ],
+      "policies": [
+        "id",
+        "device_id",
+        "agent_id",
+        "resource_id",
+        "kind",
+        "mode",
+        "effect",
+        "max_ttl_seconds",
+        "status",
+        "created_at"
+      ],
+      "sessions": [
+        "id",
+        "device_id",
+        "agent_id",
+        "fingerprint",
+        "workspace",
+        "policy_id",
+        "status",
+        "expires_at",
+        "created_at",
+        "host_outcome|null",
+        "host_outcome_at|null"
+      ],
+      "requests": [
+        "id",
+        "device_id",
+        "agent_id",
+        "session_id",
+        "policy_id",
+        "resource_id",
+        "kind",
+        "path",
+        "mount_path",
+        "action",
+        "mode",
+        "status",
+        "expires_at",
+        "created_at",
+        "host_outcome|null",
+        "host_outcome_at|null"
+      ],
+      "audit": [
+        "id",
+        "kind",
+        "subject",
+        "detail",
+        "at",
+        "device_id|null",
+        "agent_id|null",
+        "session_id|null",
+        "resource_id|null",
+        "mode|null",
+        "action|null"
+      ]
+    }
+  },
+  "outcome": {
+    "negative": "Non-2xx never grants access; {error:{code,message}}. 400 shape/malformed, 401 owner missing, 403 denied/stale/revoked, 404 unknown endpoint, 409 stale decision/replay, 429 rate, 503 store/key failure.",
+    "lease": "Default renew 15s before max 30s lease expires. Do not poll when idle except on demand; never cache beyond earliest grant/session expiry. On added/removed mount, don't promise live remount, closed FD or applied state before Host agrees. Fail closed if no valid lease. Restart isolated session if needed, never retry a shell command automatically.",
+    "signature": "Envelope {payload,signature} unpadded base64url; sign UTF8('AAG2-HOST\\n'+actual_path+'\\n'+payload) using Ed25519, use AAG2-HUB for replies. The two separators are actual LF (0x0a), not backslash+n. payload is exactly transmitted JSON bytes. Required verified HTTPS, pinned Hub key, no redirects, [nonce,device_id] replay protection; compare path+nonce+device and all expected identities/scopes; single Hub key per deployment only. Never share keys across Hub origins. Public keys raw padded standard base64; proof SSH fingerprint standard OpenSSH SHA256 of wire key blob; each authorized-key check must precede actual SSH possession proof; signed session-open is the trusted Host's post-auth attestation.",
+    "types": "All authority IDs and nonce 32 lowercase hex; Unix millis integers; grant rows {request_id,resource_id,path,mount_path,mode,expires_at}. Path must be exact, canonical, absolute. Mount target /aag/grants/<resource_id>; local Host mapping must independently allow same id/path/mode. Command MVP is fixture-stat of host-private-marker with no arbitrary parameters. No matching policy defaults DENY. Only admin-created session policy may explicitly allow ordinary workspace sessions without approval. Directory allow/ask/deny; typed command ask/deny only. Lease and request mutations bound to current trusted host+enabled SSH key, not browser paths.",
+    "owner": "No public signup. /auth/{status,login,logout,logout-all} and /admin/notifications are appended to ADMIN_PATH, normally /console. Mutations require same-origin and CSRF except same-origin credential login. /api/v2/admin is absolute. Numeric audit sequence ids encoded as decimal strings; all authority IDs 32 lowercase hex.",
+    "capacity": "Max 32 outstanding directory/command requests per session, max path 1,024 serialized UTF-8 bytes excluding JSON quotes. Worst case lease response fits in the Host 64KiB bounded decoder. Directory TTL 1..86400s, command TTL 1..300s, constrained further by policy, resource and session."
+  }
+}

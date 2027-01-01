@@ -1,3 +1,5 @@
+> **AAG 2.0 coherent development candidate (not deployed)**: [architecture, component pins and real acceptance workflow](docs/aag2/integration.md). Build the separate v2 application with `node scripts/build-aag2-service.mjs`. V2 uses a fresh schema and does not route to the legacy approval API. The existing release/deploy instructions below describe the historical 0.x implementation, not this candidate.
+
 # <img src="web/assets/aag-favicon.svg" width="44" height="44" alt="" valign="middle"> Agent Access Gateway
 
 **先在手机批准，再用标准 SSH 直连设备。** 只把“能不能做”交给 Cloudflare Workers；屏幕、文件、终端内容和 SSH 私钥均不经过授权中心。设备不用保存每个 AI 的长期公钥，更不需要共享管理员账户。

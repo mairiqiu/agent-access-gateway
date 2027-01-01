@@ -1,0 +1,6 @@
+{
+  // Copy to an isolated test environment; never bind a 0.x or live D1 database.
+  "name":"aag-hub-v2-candidate","main":"worker.mjs","compatibility_date":"2025-09-01",
+  "workers_dev":false,"preview_urls":false,"triggers":{"crons":["*/15 * * * *"]},
+  "d1_databases":[{"binding":"DB","database_name":"aag-v2-isolated","database_id":"REPLACE_IN_PRIVATE_TEST_CONFIG"}]
+}

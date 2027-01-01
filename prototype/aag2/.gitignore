@@ -1,0 +1,16 @@
+/aag
+/assets/crun-amd64
+/assets/crun-amd64.asc
+/assets/crun.keyring
+/assets/busybox
+/assets/busybox-copyright
+/assets/build-manifest.txt
+/assets/gpg-fixture/
+/assets/source/
+/runtimeassets/generated/crun-amd64
+/runtimeassets/generated/busybox
+/.cache-go/
+/.cache-mod/
+/.gopath/
+/assets/gpg-fixture2/
+/runtimeassets/generated/fdcheck

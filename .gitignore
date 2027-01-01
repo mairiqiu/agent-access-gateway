@@ -23,3 +23,6 @@ wrangler.deploy.json
 # Independent AAG2 candidate builds
 .aag2-ui-build/
 .aag2-ui-fixture/
+
+# AAG2 integrated generated static responder assets
+/hub/v2/ui.generated.mjs

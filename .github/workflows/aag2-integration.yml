@@ -1,0 +1,92 @@
+name: AAG2 coherent source integration acceptance
+on:
+  push:
+    branches: [feature/aag2-integration]
+permissions:
+  contents: read
+jobs:
+  integrated-contracts:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - run: npm ci
+      - name: Actual Hub policy, nonce, retention, outcome and TLS D1 tests
+        run: node --test hub/v2/*.test.mjs
+      - name: Actual Go signed Host wire interop against merged Hub
+        run: GO="$(command -v go)" sh hub/v2/interop/go-host-smoke.sh "$GITHUB_WORKSPACE/host/internal/hub"
+      - name: Actual Host source unit and vet
+        working-directory: host
+        run: go test ./... && go vet ./...
+      - name: Production-intended V2 UI source build and contract typecheck
+        run: |
+          npx --no-install tsc --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM web/aag2/models.ts web/aag2/intent.ts web/aag2/wire-source.ts
+          node scripts/build-aag2-service.mjs
+          node --test test/aag2-unified-service.smoke.mjs
+  actual-browser-owner-host:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - run: npm ci
+      - name: Install browser and explicit per-test CA tooling in disposable runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnss3-tools openssl
+          npx --no-install playwright-core install --with-deps chromium
+      - name: Build actual Soybean Admin V2 production-intended UI (no fixture adapter)
+        run: node scripts/build-aag2-ui.mjs
+      - name: Build single verified runtime Host
+        working-directory: host
+        run: |
+          bash scripts/fetch-assets.sh
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          file ./aag
+          ls -lh ./aag
+      - name: Real PC/mobile Chromium owner approvals, HTTPS Hub, D1, SSH, OCI and exact uninstall
+        env:
+          AAG2_BROWSER_TEST: '1'
+          AAG2_BROWSER_CAPTURES: ${{ runner.temp }}/aag2-browser-captures
+        run: |
+          mkdir -p "$AAG2_BROWSER_CAPTURES"
+          bash host/scripts/test-install-hub-ssh.sh "$GITHUB_WORKSPACE"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: aag2-unified-fixture-ui-captures
+          path: ${{ runner.temp }}/aag2-browser-captures/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+  kernel-510:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-integration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - name: Install only disposable guest test tooling
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 debian-archive-keyring cpio
+      - name: Actual Debian 5.10 kernel and verified sealed crun, offline QEMU
+        run: |
+          bash scripts/fetch-assets.sh
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          bash scripts/test-kernel-510.sh
