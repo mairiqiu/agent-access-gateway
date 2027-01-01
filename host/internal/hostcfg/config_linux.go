@@ -41,6 +41,8 @@ const (
 	MarkerFile      = StateDir + "/host-private-marker"
 	RunDir          = "/run/aag"
 	SessionDir      = StateDir + "/runs"
+	OutcomeDir      = StateDir + "/outcomes"
+	DaemonLockFile  = StateDir + "/daemon.lock"
 	RootSocket      = RunDir + "/root.sock"
 	EntrySocket     = RunDir + "/entry.sock"
 	Home            = StateDir + "/agent-home"

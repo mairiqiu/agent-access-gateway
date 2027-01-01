@@ -306,7 +306,7 @@ func verify(v Entry, content bool) error {
 }
 func knownEntry(v Entry) bool {
 	switch v.Path {
-	case "/usr/local/libexec", hostcfg.LibDir, hostcfg.Home, hostcfg.WorkspaceDir:
+	case "/usr/local/libexec", hostcfg.LibDir, hostcfg.Home, hostcfg.WorkspaceDir, hostcfg.SessionDir, hostcfg.OutcomeDir:
 		return v.Kind == "dir"
 	case hostcfg.StateDir:
 		return v.Kind == "state-dir"
@@ -316,7 +316,7 @@ func knownEntry(v Entry) bool {
 		return v.Kind == "link" && v.Link == hostcfg.Exec
 	case hostcfg.Exec, hostcfg.UnitFile, hostcfg.SSHFile:
 		return v.Kind == "file"
-	case hostcfg.ConfigFile, hostcfg.MarkerFile:
+	case hostcfg.ConfigFile, hostcfg.MarkerFile, hostcfg.DaemonLockFile:
 		return v.Kind == "data"
 	}
 	return false
@@ -543,7 +543,7 @@ func Install(start, count uint32) (ret error) {
 	for _, d := range []struct {
 		p, k string
 		m    os.FileMode
-	}{{hostcfg.LibDir, "dir", 0755}, {hostcfg.ConfigDir, "config-dir", 0700}, {hostcfg.WorkspaceDir, "dir", 0711}, {hostcfg.Home, "dir", 0755}} {
+	}{{hostcfg.LibDir, "dir", 0755}, {hostcfg.ConfigDir, "config-dir", 0700}, {hostcfg.WorkspaceDir, "dir", 0711}, {hostcfg.Home, "dir", 0755}, {hostcfg.SessionDir, "dir", 0711}, {hostcfg.OutcomeDir, "dir", 0700}} {
 		if e = t.dir(d.p, d.k, d.m); e != nil {
 			return e
 		}
@@ -592,6 +592,9 @@ func Install(start, count uint32) (ret error) {
 	if e = t.add(hostcfg.ConfigFile, "data"); e != nil {
 		return e
 	}
+	if e = t.file(hostcfg.DaemonLockFile, "data", nil, 0600); e != nil {
+		return e
+	}
 	if e = t.file(hostcfg.MarkerFile, "data", []byte("AAG exact status marker\n"), 0600); e != nil {
 		return e
 	}
@@ -636,6 +639,9 @@ func Install(start, count uint32) (ret error) {
 	if !ready {
 		return errors.New("AAG daemon did not become ready; rolling back")
 	}
+	if os.Getenv("AAG_HOST_VM_TEST") == "1" && os.Getenv("AAG_HOST_INSTALL_TEST_FAIL") == "after-service" {
+		return errors.New("injected post-service disposable rollback")
+	}
 	if e = reloadSSH(); e != nil {
 		return e
 	}
@@ -664,7 +670,7 @@ func LoadManifest() (Manifest, error) {
 		}
 		seen[v.Path] = true
 	}
-	for _, p := range []string{hostcfg.StateDir, hostcfg.LibDir, hostcfg.Exec, hostcfg.CLI, hostcfg.Shell, hostcfg.SSHFile, hostcfg.UnitFile, hostcfg.ConfigDir, hostcfg.Home, hostcfg.WorkspaceDir, hostcfg.ConfigFile, hostcfg.MarkerFile} {
+	for _, p := range []string{hostcfg.StateDir, hostcfg.LibDir, hostcfg.Exec, hostcfg.CLI, hostcfg.Shell, hostcfg.SSHFile, hostcfg.UnitFile, hostcfg.ConfigDir, hostcfg.Home, hostcfg.WorkspaceDir, hostcfg.ConfigFile, hostcfg.MarkerFile, hostcfg.SessionDir, hostcfg.OutcomeDir, hostcfg.DaemonLockFile} {
 		if !seen[p] {
 			return m, errors.New("incomplete install manifest")
 		}
@@ -679,7 +685,7 @@ func UninstallPlan(purge bool) (string, error) {
 	var b strings.Builder
 	fmt.Fprintln(&b, "AAG uninstall plan (no changes): stop/disable only AAG, remove only verified SSH match and installed executable/unit, remove exact dedicated agent account.")
 	for _, v := range m.Entries {
-		if v.Kind == "data" || v.Kind == "state-dir" || v.Kind == "config-dir" || v.Path == hostcfg.WorkspaceDir {
+		if v.Kind == "data" || v.Kind == "state-dir" || v.Kind == "config-dir" || (v.Path == hostcfg.WorkspaceDir || v.Path == hostcfg.OutcomeDir || v.Path == hostcfg.SessionDir) {
 			if !purge {
 				fmt.Fprintln(&b, "preserve", v.Path)
 				continue
@@ -750,7 +756,7 @@ func Uninstall(purge bool) error {
 	}
 	for i := len(m.Entries) - 1; i >= 0; i-- {
 		v := m.Entries[i]
-		if v.Path == hostcfg.SSHFile || v.Kind == "data" || v.Kind == "state-dir" || v.Kind == "config-dir" || v.Path == hostcfg.WorkspaceDir {
+		if v.Path == hostcfg.SSHFile || v.Kind == "data" || v.Kind == "state-dir" || v.Kind == "config-dir" || (v.Path == hostcfg.WorkspaceDir || v.Path == hostcfg.OutcomeDir || v.Path == hostcfg.SessionDir) {
 			continue
 		}
 		if v.Path == hostcfg.Home && !purge {

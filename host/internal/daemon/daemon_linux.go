@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -94,7 +95,7 @@ func client() (hub.Client, error) {
 	return d.Client()
 }
 func lockDaemon() (*os.File, error) {
-	p := filepath.Join(hostcfg.StateDir, "daemon.lock")
+	p := hostcfg.DaemonLockFile
 	fd, e := unix.Open(p, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if e != nil {
 		return nil, e
@@ -663,7 +664,7 @@ func (s *Server) run(ctx context.Context, c hub.Client, sess hub.Session, first 
 	// observation never grants authority and runs separately from revocation.
 	obsCtx, obsCancel := context.WithCancel(ctx)
 	obsDone := make(chan map[string]bool, 1)
-	go func() { obsDone <- s.observe(obsCtx, c, sess, conf, g, first.Grants) }()
+	go func() { obsDone <- s.observe(obsCtx, c, sess, g, first.Grants) }()
 	var workload error
 	var reason error
 	terminal := false
@@ -769,7 +770,7 @@ loop:
 	}
 	return workload
 }
-func (s *Server) observe(ctx context.Context, c hub.Client, sess hub.Session, conf sandbox.Config, g *cgroup.Group, grants []hub.Grant) map[string]bool {
+func (s *Server) observe(ctx context.Context, c hub.Client, sess hub.Session, g *cgroup.Group, grants []hub.Grant) map[string]bool {
 	seen := map[string]bool{}
 	if len(grants) == 0 {
 		return seen
@@ -785,27 +786,11 @@ func (s *Server) observe(ctx context.Context, c hub.Client, sess hub.Session, co
 		if len(seen) == len(grants) {
 			return seen
 		}
-		call, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		cmd := exec.CommandContext(call, filepath.Join(conf.RunDir, "crun"), "--root", filepath.Join(conf.RunDir, "runtime"), "--cgroup-manager", "cgroupfs", "state", conf.RunID)
-		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-		raw, e := cmd.Output()
-		cancel()
+		// Observe only actual guest cgroup members through a pinned proc
+		// directory descriptor. Do not execute a second root runtime or trust
+		// a stale OCI state's PID after recycling. This is a read-only fact.
+		b, e := guestMountInfo(g)
 		if e != nil {
-			continue
-		}
-		var state struct {
-			PID    int    `json:"pid"`
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(raw, &state) != nil || state.Status != "running" || state.PID <= 0 {
-			continue
-		}
-		p, e := cgroup.Member(state.PID)
-		if e != nil || !(p == g.Path() || strings.HasPrefix(p, g.Path()+"/")) {
-			continue
-		}
-		b, e := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", state.PID))
-		if e != nil || len(b) > 8<<20 {
 			continue
 		}
 		for _, gr := range grants {
@@ -827,4 +812,51 @@ func (s *Server) observe(ctx context.Context, c hub.Client, sess hub.Session, co
 			}
 		}
 	}
+}
+
+func guestMountInfo(g *cgroup.Group) ([]byte, error) {
+	guest := g.GuestPath()
+	raw, e := os.ReadFile(filepath.Join(cgroup.Root, guest, "cgroup.procs"))
+	if e != nil {
+		return nil, e
+	}
+	pids := strings.Fields(string(raw))
+	if len(pids) > 32 {
+		return nil, errors.New("unexpected guest PID count")
+	}
+	for _, p := range pids {
+		n, e := strconv.Atoi(p)
+		if e != nil || n <= 0 {
+			continue
+		}
+		fd, e := unix.Open("/proc/"+p, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if e != nil {
+			continue
+		}
+		read := func(name string, max int64) ([]byte, error) {
+			sub, e := unix.Openat(fd, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+			if e != nil {
+				return nil, e
+			}
+			f := os.NewFile(uintptr(sub), name)
+			defer f.Close()
+			b, e := io.ReadAll(io.LimitReader(f, max+1))
+			if e != nil || int64(len(b)) > max {
+				return nil, errors.New("invalid proc record")
+			}
+			return b, nil
+		}
+		cg, e := read("cgroup", 4096)
+		if e == nil && strings.TrimSpace(string(cg)) == "0::"+guest {
+			b, e := read("mountinfo", 8<<20)
+			cg2, again := read("cgroup", 4096)
+			unix.Close(fd)
+			if e == nil && again == nil && reflect.DeepEqual(cg, cg2) {
+				return b, nil
+			}
+		} else {
+			unix.Close(fd)
+		}
+	}
+	return nil, errors.New("no confirmed running guest mount table")
 }

@@ -34,13 +34,34 @@ snapshot(){
 snapshot > "$tmp/before"
 "$binary" doctor
 "$binary" install --dry-run
-if sudo env AAG_HOST_VM_TEST=1 AAG_HOST_INSTALL_TEST_FAIL=before-service "$binary" install --apply; then
+# Hosted CI images sometimes permit the runner group to write /usr/local/bin.
+# Prove installation rejects that; then normalize only the disposable fixture
+# parent to the root-owned appliance permissions required by production code.
+# The installer never changes a pre-existing system parent itself.
+if test "$(stat -c %u /usr/local/bin)" != 0 || (( (8#$(stat -c %a /usr/local/bin) & 8#022) != 0 )); then
+ if sudo "$binary" install --apply > "$tmp/insecure-parent.log" 2>&1;then cat "$tmp/insecure-parent.log";exit 1;fi
+ grep -q 'parent must be root-owned and not group/world writable: /usr/local/bin' "$tmp/insecure-parent.log"
+ test ! -L /usr/local/bin && test -d /usr/local/bin
+ sudo chown root:root /usr/local/bin
+ sudo chmod 0755 /usr/local/bin
+ echo 'PASS unsafe install parent rejected; normalized disposable fixture parent only'
+fi
+if sudo env AAG_HOST_VM_TEST=1 AAG_HOST_INSTALL_TEST_FAIL=before-service "$binary" install --apply > "$tmp/rollback-before.log" 2>&1; then
  echo 'FAIL rollback injection unexpectedly succeeded';exit 1
 fi
+cat "$tmp/rollback-before.log";grep -q 'injected disposable install rollback' "$tmp/rollback-before.log"
 for p in /var/lib/aag /etc/aag /usr/local/bin/aag /usr/local/libexec/aag /etc/ssh/sshd_config.d/70-aag-agent.conf /etc/systemd/system/aag-host.service; do test ! -e "$p";done
 ! getent passwd agent; ! getent group agent
 snapshot > "$tmp/after-rollback"; cmp "$tmp/before" "$tmp/after-rollback"
 echo 'PASS actual installation transaction rollback; original account and SSH files unchanged'
+if sudo env AAG_HOST_VM_TEST=1 AAG_HOST_INSTALL_TEST_FAIL=after-service "$binary" install --apply > "$tmp/rollback-after.log" 2>&1; then
+ echo 'FAIL after-service rollback injection unexpectedly succeeded';exit 1
+fi
+cat "$tmp/rollback-after.log";grep -q 'injected post-service disposable rollback' "$tmp/rollback-after.log"
+for p in /var/lib/aag /etc/aag /usr/local/bin/aag /usr/local/libexec/aag /etc/ssh/sshd_config.d/70-aag-agent.conf /etc/systemd/system/aag-host.service; do test ! -e "$p";done
+! getent passwd agent; ! getent group agent
+snapshot > "$tmp/after-service-rollback"; cmp "$tmp/before" "$tmp/after-service-rollback"
+echo 'PASS real post-service rollback after daemon becomes ready' 
 
 sudo "$binary" install --apply
 installed=1

@@ -389,25 +389,34 @@ func Helper(configPath string) error {
 	if e != nil {
 		return e
 	}
-	binary := filepath.Join(c.RunDir, "crun")
-	if e = put(binary, runtime, 0700); e != nil {
+	// Upstream crun 1.32 recognizes a fully sealed memfd as self-cloned:
+	// src/libcrun/cloned_binary.c is_self_cloned compares these exact seals.
+	// Start the verified bytes this way directly, avoiding old-kernel tmpfs
+	// O_PATH re-exec bugs. Do not expose the FD to the guest or override host
+	// memfd-execution policy. Any failure is a hard failure, not a fallback
+	// to a writable executable. The helper keeps the CLOEXEC FD until exit.
+	fd, e := unix.MemfdCreate("aag-verified-crun", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if e != nil {
+		return fmt.Errorf("verified runtime memfd unavailable: %w", e)
+	}
+	rf := os.NewFile(uintptr(fd), "aag-verified-crun")
+	defer rf.Close()
+	if n, e := rf.Write(runtime); e != nil || n != len(runtime) {
+		return errors.New("verified runtime memfd write failed")
+	}
+	if e = rf.Chmod(0500); e != nil {
 		return e
 	}
-	// crun 1.32 upstream explicitly treats a read-only executable mount
-	// as equivalent protection to sealed memfd re-exec (cloned_binary.c,
-	// is_self_cloned). This verified per-run binary is immutable within the
-	// private mount namespace and inaccessible to the unprivileged guest.
-	// Do not override upstream self-protection flags or remount host storage.
-	if e = unix.Mount(binary, binary, "", unix.MS_BIND, ""); e != nil {
-		return e
+	const seals = unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
+	if _, e = unix.FcntlInt(rf.Fd(), unix.F_ADD_SEALS, seals); e != nil {
+		return fmt.Errorf("verified runtime cannot be sealed: %w", e)
 	}
-	if e = unix.Mount("", binary, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV, ""); e != nil {
-		return e
+	if got, e := unix.FcntlInt(rf.Fd(), unix.F_GET_SEALS, 0); e != nil || got != seals {
+		return errors.New("verified runtime seal mismatch")
 	}
-	var fs unix.Statfs_t
-	if e = unix.Statfs(binary, &fs); e != nil || fs.Flags&unix.ST_RDONLY == 0 || fs.Flags&unix.ST_NOEXEC != 0 {
-		return errors.New("verified runtime executable must have private read-only executable mount")
-	}
+	// Child resolves the parent-owned FD path when executing, but does not
+	// inherit it. /proc/self/exe in crun now points at the sealed memfd.
+	binary := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd)
 	runtimeRoot := filepath.Join(c.RunDir, "runtime")
 	if e = os.Mkdir(runtimeRoot, 0700); e != nil {
 		return e
@@ -420,6 +429,7 @@ func Helper(configPath string) error {
 		return e
 	}
 	cmd := exec.Command(binary, "--root", runtimeRoot, "--cgroup-manager", "cgroupfs", "run", "--bundle", c.RunDir, c.RunID)
+	cmd.Args[0] = "crun"
 	cmd.Dir = c.RunDir
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	cmd.Stdin = os.Stdin

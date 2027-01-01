@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const outcomeDir = hostcfg.StateDir + "/outcomes"
+const outcomeDir = hostcfg.OutcomeDir
 const maxOutcomes = 256
 
 type queued struct {
