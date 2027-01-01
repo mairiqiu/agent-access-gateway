@@ -7,6 +7,8 @@ export function options(password, extra = {}, outbound) {
     [
       "index.js",
       "ui.mjs",
+      "game.mjs",
+      "game.generated.mjs",
       "ui.generated.mjs",
       "auth.mjs",
       "pairing.mjs",

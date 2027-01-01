@@ -34,9 +34,9 @@ test("generic root and retired routes; custom console replaces default, keeps ap
     const landing = await get(origin + "/");
     assert.equal(landing.status, 200);
     const root = await landing.text();
-    assert.match(root, /<title>Welcome<\/title>/);
+    assert.match(root, /<title>Neon Swarm<\/title>/);
     assert(
-      !/admin|console|agent|auth|script|href=|version|configured|password/i.test(
+      !/admin|console|agent|auth|<script|href=|version|configured|password/i.test(
         root,
       ),
     );

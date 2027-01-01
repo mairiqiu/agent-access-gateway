@@ -358,12 +358,16 @@ function createController(env) {
       // Browser and Go fixture receive neither deployment credentials nor any
       // production database identifier.
       for (const k of Object.keys(browserEnv))
-        if (k.startsWith("CLOUDFLARE_") || k === "AAG_SCREENSHOTS")
+        if (
+          k.startsWith("CLOUDFLARE_") ||
+          k === "AAG_SCREENSHOTS" ||
+          k === "AAG_GAME_CAPTURES"
+        )
           delete browserEnv[k];
       try {
         const result = execFileSync(
           process.execPath,
-          ["--test", "test/browser-ui.e2e.mjs"],
+          ["--test", "test/browser-ui.e2e.mjs", "test/public-game.e2e.mjs"],
           {
             env: browserEnv,
             encoding: "utf8",

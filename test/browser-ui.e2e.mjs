@@ -18,6 +18,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { emulator, migrate } from "./fixture.mjs";
+import { checkedPreviewOrigin } from "./preview-origin.mjs";
 
 const binary = process.env.AAG_E2E_BIN;
 const browserBinary = process.env.AAG_BROWSER;
@@ -30,30 +31,6 @@ const previewRequested =
 const screenshotDir = previewRequested
   ? undefined
   : process.env.AAG_SCREENSHOTS;
-function checkedPreviewOrigin(raw) {
-  if (
-    typeof raw !== "string" ||
-    !/^https:\/\/agent-access-gateway-preview-[0-9]+-[0-9]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(
-      raw,
-    )
-  ) {
-    throw Error(
-      "preview requires an exact dedicated HTTPS Workers preview origin",
-    );
-  }
-  const url = new URL(raw);
-  if (
-    url.origin !== raw.replace(/\/$/, "") ||
-    url.username ||
-    url.password ||
-    url.port ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw Error("invalid preview origin");
-  return url.origin;
-}
 async function readPreviewPassword(file) {
   if (
     !file ||
@@ -158,8 +135,17 @@ async function responseTo(page, route, action) {
 }
 async function nav(page, name, mobile = false) {
   const item = id(page, (mobile ? "mobile-nav-" : "nav-") + name);
+  if (mobile) {
+    await visible(id(page, "mobile-menu-toggle"));
+    await id(page, "mobile-menu-toggle").tap();
+  }
   await visible(item);
-  await item.click();
+  if (mobile) {
+    await item.tap();
+    await hidden(item);
+  } else {
+    await item.click();
+  }
 }
 async function snap(page, file) {
   if (!screenshotDir || new URL(page.url()).pathname !== "/console") return;
@@ -254,6 +240,7 @@ for (const consolePath of previewRequested
           locale: "zh-CN",
           timezoneId: "Asia/Shanghai",
           deviceScaleFactor: 1,
+          hasTouch: true,
         });
         await context.route("**/*", (route) => {
           const u = new URL(route.request().url());
@@ -283,10 +270,10 @@ for (const consolePath of previewRequested
           waitUntil: "networkidle",
         });
         assert.equal(landing.status(), 200);
-        assert.equal(await page.title(), "Welcome");
+        assert.equal(await page.title(), "Neon Swarm");
         assert.equal(
-          (await page.locator("body").innerText()).trim(),
-          "Welcome",
+          await page.locator('iframe[sandbox="allow-scripts"]').count(),
+          1,
         );
         assert.equal(await page.locator("a,script,form").count(), 0);
         for (const old of [
@@ -336,6 +323,147 @@ for (const consolePath of previewRequested
           ),
           false,
         );
+        // Even with an actual HttpOnly owner cookie in this isolated
+        // browser, the public game cannot read it, persisted UI preferences,
+        // the top-level document or any authenticated management state.
+        await page.goto(origin + "/", { waitUntil: "networkidle" });
+        const arcade = page
+          .frames()
+          .find((f) => f.url().endsWith("/.arcade/neon"));
+        assert(arcade, "public game frame");
+        await arcade
+          .locator("#play-btn")
+          .waitFor({ state: "visible", timeout });
+        assert.deepEqual(
+          await arcade.evaluate(() => {
+            const denied = (fn) => {
+              try {
+                fn();
+                return false;
+              } catch (e) {
+                return e.name === "SecurityError";
+              }
+            };
+            return {
+              origin: self.origin,
+              cookie: denied(() => document.cookie),
+              storage: denied(() => localStorage.length),
+              parent: denied(() => parent.document.title),
+            };
+          }),
+          { origin: "null", cookie: true, storage: true, parent: true },
+        );
+        await page.goto(origin + consolePath, { waitUntil: "networkidle" });
+        await visible(id(page, "nav-approvals"));
+        await hidden(id(page, "login-password"));
+        // Authentic Soybean theme controls must work with the real nonce policy.
+        // Persist cosmetic settings only, then exercise OS dark/light changes.
+        await id(page, "desktop-sider-toggle").click();
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="sidebar-container"]')?.dataset
+              .collapsed === "true",
+        );
+        await page.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="sidebar-container"]')
+              ?.getBoundingClientRect().width <= 67,
+        );
+        await id(page, "desktop-sider-toggle").click();
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="sidebar-container"]')?.dataset
+              .collapsed === "false",
+        );
+        await visible(id(page, "nav-approvals"));
+        const assertTheme = async (mode) => {
+          await page.waitForFunction(
+            (expected) => document.documentElement.dataset.theme === expected,
+            mode,
+            { timeout },
+          );
+          assert.equal(
+            await page.evaluate(
+              () => getComputedStyle(document.documentElement).colorScheme,
+            ),
+            mode,
+            "native form controls and content must use the same theme",
+          );
+        };
+        await id(page, "theme-settings").click();
+        await visible(id(page, "theme-drawer"));
+        await id(page, "theme-mode-dark").click();
+        await assertTheme("dark");
+        // Real upstream color-picker/radius settings must update nonced CSS.
+        await id(page, "theme-color-primary").click();
+        const swatch = page.locator(".n-color-picker-swatch").first();
+        await visible(swatch);
+        await swatch.click();
+        await page.waitForFunction(
+          () =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-primary")
+              .trim() === "#3b82f6",
+        );
+        // The upstream Naive picker keeps its palette popover open after a
+        // swatch is selected. Click the drawer title, outside that popover.
+        await page.getByText("主题配置", { exact: true }).click();
+        await hidden(swatch);
+        const radius = id(page, "theme-radius");
+        await radius.click();
+        await radius.fill("10");
+        await radius.press("Tab");
+        await page.waitForFunction(
+          () =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-radius")
+              .trim() === "10px",
+        );
+        await snap(page, "theme-settings-dark.png");
+        await id(page, "theme-settings-close").click();
+        await hidden(id(page, "theme-drawer"));
+        await snap(page, "dark-desktop.png");
+        await page.reload({ waitUntil: "networkidle" });
+        await visible(id(page, "nav-approvals"));
+        await assertTheme("dark");
+        assert.equal(
+          await page.evaluate(() =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-primary")
+              .trim(),
+          ),
+          "#3b82f6",
+        );
+        assert.equal(
+          await page.evaluate(() =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-radius")
+              .trim(),
+          ),
+          "10px",
+        );
+        await id(page, "theme-settings").click();
+        await id(page, "theme-mode-light").click();
+        await assertTheme("light");
+        await id(page, "theme-mode-auto").click();
+        await page.emulateMedia({ colorScheme: "dark" });
+        await assertTheme("dark");
+        await page.emulateMedia({ colorScheme: "light" });
+        await assertTheme("light");
+        await id(page, "theme-reset").click();
+        await assertTheme("light");
+        await page.waitForFunction(
+          () =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-primary")
+              .trim() === "#646cff" &&
+            getComputedStyle(document.documentElement)
+              .getPropertyValue("--aag-theme-radius")
+              .trim() === "6px",
+        );
+        await id(page, "theme-settings-close").click();
+        await hidden(id(page, "theme-drawer"));
         // A local-only real-browser round trip using an outbound provider mock.
         // Never save credentials or send messages on a cloud preview.
         if (!previewOrigin) {
@@ -601,7 +729,71 @@ for (const consolePath of previewRequested
         await decision(firstGrant, "revoke");
         assert.notEqual((await lookup(env)).code, 0);
         await page.setViewportSize({ width: 390, height: 844 });
+        // Real mobile drawer: opens left, has an overlay, traps keyboard focus,
+        // returns focus on Escape/overlay dismissal, and closes on navigation.
+        const toggle = id(page, "mobile-menu-toggle");
+        const mobileSidebar = id(page, "sidebar-container");
+        await visible(toggle);
+        await hidden(id(page, "nav-approvals"));
+        await toggle.focus();
+        await toggle.tap();
+        await visible(mobileSidebar);
+        let sidebarBox = await mobileSidebar.boundingBox();
+        assert(sidebarBox && sidebarBox.x < 2 && sidebarBox.width < 390);
+        await visible(id(page, "mobile-nav-approvals"));
+        await snap(page, "mobile-left-drawer.png");
+        for (let i = 0; i < 12; i++) {
+          await page.keyboard.press("Tab");
+          assert(
+            await page.evaluate(() => {
+              const sidebar = document.querySelector(
+                '[data-testid="sidebar-container"]',
+              );
+              const dialog = sidebar?.closest('[role="dialog"]');
+              return !!(
+                sidebar?.contains(document.activeElement) ||
+                dialog?.contains(document.activeElement)
+              );
+            }),
+            "Tab must stay within the modal navigation drawer",
+          );
+        }
+        await page.keyboard.press("Escape");
+        await hidden(mobileSidebar);
+        await page.waitForFunction(
+          () => document.activeElement?.dataset.testid === "mobile-menu-toggle",
+        );
+        await toggle.tap();
+        await visible(mobileSidebar);
+        sidebarBox = await mobileSidebar.boundingBox();
+        assert(sidebarBox);
+        await page.touchscreen.tap(388, Math.min(420, sidebarBox.y + 40));
+        await hidden(mobileSidebar);
         await nav(page, "approvals", true);
+        await page.setViewportSize({ width: 320, height: 720 });
+        await visible(toggle);
+        await toggle.click();
+        await visible(mobileSidebar);
+        sidebarBox = await mobileSidebar.boundingBox();
+        assert(sidebarBox && sidebarBox.x < 2 && sidebarBox.width < 320);
+        await page.keyboard.press("Escape");
+        await hidden(mobileSidebar);
+        assert(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth + 1,
+          ),
+          "320px viewport must not overflow",
+        );
+        await snap(page, "mobile-320.png");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await id(page, "theme-settings").click();
+        await visible(id(page, "theme-drawer"));
+        await id(page, "theme-mode-dark").click();
+        await assertTheme("dark");
+        await snap(page, "theme-settings-mobile.png");
+        await id(page, "theme-mode-light").click();
+        await id(page, "theme-settings-close").click();
+        await hidden(id(page, "theme-drawer"));
         await visible(id(page, secondGrant));
         await snap(page, "approval-mobile.png");
         const mobileWidth = await page.evaluate(() => ({

@@ -22,17 +22,17 @@ sequenceDiagram
 ### 第一次试用
 
 1. **在云端建控制面。** [Workers / D1 / GitHub 设置](docs/cloudflare.md)。无需运行一台中转服务器。
-2. **在手机浏览器打开管理页（默认 https://你的域名/console）。** 公开首页只显示 Welcome，不链接管理页。可在 Worker 面板添加 ADMIN_PATH Secret 自定义管理地址，详见 [部署设置](docs/cloudflare.md)。 先在自己的 Cloudflare Worker Settings → Variables and Secrets 中设置 Secret `ADMIN_PASSWORD`（自己的登录密码，至少 16 字符），网页用该密码直接登录。不注册、不设用户名，不经过 GitHub。在「设备信任」页设置自己的可重复匹配码（至少16字符），它只允许新设备提交待审批申请，不是管理员密码，也不会直接放行设备。登记 Agent 的 **Ed25519 公钥**；不要上传私钥。
+2. **在手机浏览器打开管理页（默认 https://你的域名/console）。** 公开首页是隔离的 Neon Swarm 静态小游戏，不链接管理页。可在 Worker 面板添加 ADMIN_PATH Secret 自定义管理地址，详见 [部署设置](docs/cloudflare.md)。 先在自己的 Cloudflare Worker Settings → Variables and Secrets 中设置 Secret `ADMIN_PASSWORD`（自己的登录密码，至少 16 字符），网页用该密码直接登录。不注册、不设用户名，不经过 GitHub。在「设备信任」页设置自己的可重复匹配码（至少16字符），它只允许新设备提交待审批申请，不是管理员密码，也不会直接放行设备。登记 Agent 的 **Ed25519 公钥**；不要上传私钥。
 3. **在一台干净的 Linux 测试机安装。** 先运行 Linux 二进制的 `aag install`（默认仅显示计划）。查看 [Linux 安装、有效配置检查和卸载](docs/linux.md)。保留原管理员 SSH 会话；首先看安装计划。安装后执行 sudo /usr/local/libexec/aag register --origin https://你的域名 --device test-vps，按隐藏提示输入匹配码，不要拼在命令里。终端显示 SHA256 指纹，手机管理页看到同一条待审批记录，核对完整指纹再选择信任。CLI 自动领取设备专属凭据；设备登记信任和后面的每次操作批准是两回事。
 4. **用 CLI 申请**，在随身手机看清是谁、哪台机器、做什么后批准。不是在被控设备上点。然后通过既有网络路径执行 `ssh -o IdentitiesOnly=yes -i <专用私钥> agent@<目标主机> status`。仅仅发起普通 SSH 登录不会创建申请或触发推送。
 5. **撤销验收。** 关闭旧的 SSH 连接，从一条全新连接重试，应被拒绝。登录许可 5 分钟有效；每个新的身份认证都要在线核验，断网不接受新的登录。不要将它理解成终止已建立的连接。[威胁边界和验收](docs/security.md)
 
-| 角色 | 工具 | 操作位置 |
-|---|---|---|
-| 所有者 | 手机管理网页 | 管理公钥、设备、审批和审计 |
-| Dot、Muse 或其他请求者 | 对应操作系统的 `aag` + OpenSSH | 安装在请求者自己的云电脑，不共享私钥 |
-| 目标主机 | Linux `aag` + sshd | 在设备端执行硬限制 |
-| 发布物 | [Releases](https://github.com/mairiqiu/agent-access-gateway/releases) | Linux/macOS/Windows 的 amd64、arm64；目标设备安装仅支持 Linux |
+| 角色                   | 工具                                                                  | 操作位置                                                      |
+| ---------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
+| 所有者                 | 手机管理网页                                                          | 管理公钥、设备、审批和审计                                    |
+| Dot、Muse 或其他请求者 | 对应操作系统的 `aag` + OpenSSH                                        | 安装在请求者自己的云电脑，不共享私钥                          |
+| 目标主机               | Linux `aag` + sshd                                                    | 在设备端执行硬限制                                            |
+| 发布物                 | [Releases](https://github.com/mairiqiu/agent-access-gateway/releases) | Linux/macOS/Windows 的 amd64、arm64；目标设备安装仅支持 Linux |
 
 [CLI 参数与示例](CLI.md) · [协议与状态机](docs/protocol.md) · [Cloudflare 设置](docs/cloudflare.md) · [Linux 部署](docs/linux.md) · [边界](docs/security.md) · [实测与未验证项](docs/validation.md)
 
@@ -40,7 +40,7 @@ sequenceDiagram
 
 设备管理支持可重复匹配码、指纹待审批、停用、明确移除与分页；默认未设置匹配码则拒绝新登记。管理员可在 Worker Settings 设置 PENDING_DEVICE_LIMIT（默认100，FIFO仅滚动未审批）、AUDIT_LOG_LIMIT（默认10000条）及 AUDIT_LOG_RETENTION_DAYS（默认30天）。详见 [部署参数](docs/cloudflare.md)。
 
-基于 Vue 3 与 Naive UI 的响应式管理台，桌面侧栏、移动端底部导航、审批确认、设备和 Agent 独立管理及审计。自托管构建，不依赖外部 CDN，不改变现有权限。[UI 架构、构建及浏览器验收](docs/ui.md)
+基于真实 [Soybean Admin v2.3.1](https://github.com/soybeanjs/soybean-admin/tree/v2.3.1)（MIT）核心布局与主题组件、Vue 3 与 Naive UI 的响应式管理台；桌面侧栏可折叠，手机左上角菜单展开左侧抽屉。支持浅色、深色、跟随系统及本地主题设置。审批确认、设备和 Agent 独立管理及审计保持原权限；自托管构建，不依赖外部 CDN。[UI 架构、构建及浏览器验收](docs/ui.md)
 
 **可选手机提醒：** 在管理页「通知设置」配置 Bark、Telegram、PushPlus 或 Server酱，可多选。先点测试，从自己的书签进入审批。[配置与验证步骤](docs/notifications.md)
 
