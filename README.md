@@ -1,1 +1,54 @@
-# agent-access-gateway
+# Agent Access Gateway
+
+**先在手机批准，再用标准 SSH 直连设备。** 只把“能不能做”交给 Cloudflare Workers；屏幕、文件、终端内容和 SSH 私钥均不经过授权中心。设备不用保存每个 AI 的长期公钥，更不需要共享管理员账户。
+
+**v0.1 的实际权限刻意很小：** 专用账户每次只返回固定的非交互状态；在 5 分钟登录许可内可以多次新建连接。另有一个需要单独批准的特权示范动作 `/usr/bin/id -u`，由本机管理员显式启动一次执行器。没有任意 shell、远程 sudo、ADB 或 Cloud-Phone 操作接口。
+
+```mermaid
+sequenceDiagram
+    participant A as Agent / Go CLI
+    participant W as Worker + D1
+    participant U as 你的随身手机
+    participant S as 目标主机 / OpenSSH
+    A->>W: 对限时随机挑战签名（设备、身份、动作）
+    W-->>U: 可选 Bark 提醒；无推送也可打开管理页
+    U->>W: 核对目标，允许或拒绝
+    A->>S: 标准 SSH 客户端直接连接
+    S->>W: 用本机凭据核验这把公钥是否有许可
+    W-->>S: 允许 / 拒绝
+    S-->>A: 仅返回本机固定动作的结果
+```
+
+### 第一次试用
+
+1. **在云端建控制面。** [Workers / D1 / GitHub 设置](docs/cloudflare.md)。无需运行一台中转服务器。
+2. **在手机浏览器打开管理页。** 用独立的管理员令牌解锁。登记 Agent 的 **Ed25519 公钥**，并为一台测试设备生成一次性注册码。不要上传私钥。已登记的设备身份长期保留；注册码本身 10 分钟过期。
+3. **在一台干净的 Linux 测试机安装。** 先运行 Linux 二进制的 `aag install`（默认仅显示计划）。查看 [Linux 安装、有效配置检查和卸载](docs/linux.md)。保留原管理员 SSH 会话；首先看安装计划。设备凭据受 OS 文件权限保护。
+4. **用 CLI 申请**，在随身手机看清是谁、哪台机器、做什么后批准。不是在被控设备上点。然后通过既有网络路径执行 `ssh -o IdentitiesOnly=yes -i <专用私钥> agent@<目标主机> status`。仅仅发起普通 SSH 登录不会创建申请或触发推送。
+5. **撤销验收。** 关闭旧的 SSH 连接，从一条全新连接重试，应被拒绝。登录许可 5 分钟有效；每个新的身份认证都要在线核验，断网不接受新的登录。不要将它理解成终止已建立的连接。[威胁边界和验收](docs/security.md)
+
+| 角色 | 工具 | 操作位置 |
+|---|---|---|
+| 所有者 | 手机管理网页 | 管理公钥、设备、审批和审计 |
+| Dot、Muse 或其他请求者 | 对应操作系统的 `aag` + OpenSSH | 安装在请求者自己的云电脑，不共享私钥 |
+| 目标主机 | Linux `aag` + sshd | 在设备端执行硬限制 |
+| 发布物 | [Releases](https://github.com/mairiqiu/agent-access-gateway/releases) | Linux/macOS/Windows 的 amd64、arm64；目标设备安装仅支持 Linux |
+
+[CLI 参数与示例](CLI.md) · [协议与状态机](docs/protocol.md) · [Cloudflare 设置](docs/cloudflare.md) · [Linux 部署](docs/linux.md) · [边界](docs/security.md) · [实测与未验证项](docs/validation.md)
+
+### 从源码验证
+
+依赖：Node 24、`go.mod` 声明版本或更新的 Go、OpenSSH；完整 SSHD 验收另需 Docker。在仓库根运行：
+
+```sh
+npm ci
+npm test                         # 真 workerd + D1，本地临时数据库
+go test ./... && go vet ./...
+mkdir -p bin
+go build -tags aagfixture -o bin/aag-fixture ./cmd/aag
+AAG_E2E_BIN="$PWD/bin/aag-fixture" node --test test/cli.e2e.mjs
+CGO_ENABLED=0 go build -o bin/aag ./cmd/aag
+bash scripts/sshd-test-docker.sh "$PWD/bin/aag"
+```
+
+`aagfixture` 只用于回环测试，**不发布**。PR 不接触部署凭据；发布必须通过 CI，版本 tag 从 main 产生。生产前做设备兼容性检查、配置备份和独立安全审查。本仓库不包含任何真实主机、凭据或客户信息。

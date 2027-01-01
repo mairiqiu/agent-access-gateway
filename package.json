@@ -1,0 +1,17 @@
+{
+  "name": "agent-access-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "format:check": "prettier --check worker/*.js worker/*.mjs scripts/deploy-config.mjs test/*.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "prettier": "3.6.2",
+    "wrangler": "4.177.0"
+  }
+}

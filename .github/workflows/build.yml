@@ -1,0 +1,88 @@
+name: Verify, release and deploy
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - run: npm ci
+      - run: npm test
+      - run: go test ./... && go test -tags aagfixture ./... && go vet ./...
+      - run: mkdir -p bin && CGO_ENABLED=0 go build -trimpath -tags aagfixture -o bin/aag-fixture ./cmd/aag
+      - name: End-to-end CLI and Worker/D1
+        run: AAG_E2E_BIN="$PWD/bin/aag-fixture" node --test test/cli.e2e.mjs
+      - run: CGO_ENABLED=0 go build -trimpath -o bin/aag ./cmd/aag
+      - name: Isolated disposable sshd (never host sshd)
+        run: bash scripts/sshd-test-docker.sh "$PWD/bin/aag"
+      - run: npx --no-install wrangler deploy --dry-run --outdir dist/worker
+  release:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: Build portable executables and checksums
+        run: |
+          set -eu
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          mkdir -p dist
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              ext=""; if [ "$os" = windows ]; then ext=".exe"; fi
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/aag-$os-$arch$ext" ./cmd/aag
+            done
+          done
+          tar czf dist/linux-installer.tar.gz install/linux.sh install/agent-match.conf
+          cd dist && sha256sum aag-* linux-installer.tar.gz > SHA256SUMS
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "Agent Access Gateway $GITHUB_REF_NAME" --generate-notes dist/*
+  deploy:
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: production-worker
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - run: npm ci
+      - name: Validate target, migrate and deploy
+        env:
+          CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AAG_OWNER: ${{ secrets.OWNER_TOKEN }}
+          AAG_CHALLENGE: ${{ secrets.CHALLENGE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          node scripts/deploy-config.mjs
+          node scripts/check-d1-target.mjs
+          npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.deploy.json
+          secretfile="$(mktemp --suffix=.json)"
+          trap 'rm -f "$secretfile"' EXIT
+          node -e 'process.stdout.write(JSON.stringify({OWNER_TOKEN:process.env.AAG_OWNER,CHALLENGE_KEY:process.env.AAG_CHALLENGE}))' > "$secretfile"
+          npx --no-install wrangler deploy --config wrangler.deploy.json --keep-vars --secrets-file "$secretfile"

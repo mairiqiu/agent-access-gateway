@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+!.env.example
+bin/
+dist/
+coverage/
+*.pem
+*.p12
+*.key
+device.json
+wrangler.deploy.json
