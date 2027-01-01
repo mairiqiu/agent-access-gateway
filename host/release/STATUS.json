@@ -1,11 +1,14 @@
 {
   "schema": 1,
   "candidate_base": "7c68ac3cd34f75bbce1639fcf7664c1aeca688b0",
+  "audited_source_commit": "07f660d07cd7753240090982fed9db2ea953b9ca",
+  "audit_run": 53170377097,
   "redistribution_ready": false,
   "scope": "source evidence and isolated private beta only",
   "blockers": [
-    "Verify complete corresponding source of all static crun library objects and actual pinned release build, not just upstream source tarball and Nix derivation graph.",
-    "Verify exact Ubuntu BusyBox binary buildinfo and linked static libc/compiler/other library source versions and capture sources, patches and build scripts.",
-    "Review aggregate vs combined GPL/LGPL obligations, LGPL relinking/replacement and every dependency license, preserve originating MIT copyright; approve source archive and notices before any executable distribution."
-  ]
+    "Actual locked upstream crun rebuild did not match the tested signed vendor executable; partial source candidate collection also failed. Complete corresponding source for every static linked object has not been proven.",
+    "BusyBox exact authenticated package source, matched official buildinfo and historical dependency source candidates are captured. Exact final linked-member correspondence, build/relink materials and notices must still be independently reviewed.",
+    "Review aggregate vs combined GPL/LGPL obligations, LGPL relinking/replacement and every dependency license/exception, preserve originating MIT copyright, and approve durable complete corresponding source archive and notices before any executable distribution."
+  ],
+  "evidence_report": "RESULT.md"
 }

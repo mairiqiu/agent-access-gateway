@@ -10,6 +10,11 @@ Do not upload the locally built runtime to GitHub Releases, send it to another
 recipient, or deploy it to NAS/VPS through these readiness jobs. This is an
 engineering evidence record, not a legal determination.
 
+For the completed audit, exact test hashes, source-only evidence receipts,
+and next controlled-build proposal, see [RESULT.md](RESULT.md). The actual
+locked crun rebuild differed from the tested signed binary; no binary
+redistribution is cleared.
+
 ## Single executable design
 
 The target remains a single static Linux/amd64 `aag` executable. Host executes
