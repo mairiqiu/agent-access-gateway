@@ -28,6 +28,8 @@ file "$bb" | grep -q 'statically linked'
 install -m 0755 "$bb" "$tmp/root/bin/busybox"
 ln -s busybox "$tmp/root/bin/sh"
 CGO_ENABLED=0 go test -c -o "$tmp/root/cgroup.test" ./internal/cgroup
+test -x ./aag
+install -m 0755 ./aag "$tmp/root/aag"
 chmod 1777 "$tmp/root/tmp"
 cat > "$tmp/root/init" <<'INIT'
 #!/bin/sh
@@ -36,6 +38,24 @@ set -eu
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+# Pivot_root cannot use the special initramfs rootfs itself. Switch to an
+# ordinary tmpfs root before running real OCI guest namespaces.
+mkdir /newroot
+mount -t tmpfs tmpfs /newroot -o mode=0755,size=536870912
+mkdir -p /newroot/bin /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/etc
+cp /bin/busybox /newroot/bin/busybox
+ln -s busybox /newroot/bin/sh
+cp /aag /cgroup.test /init2 /newroot/
+chmod 1777 /newroot/tmp
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /dev /newroot/dev
+exec switch_root /newroot /init2
+INIT
+cat > "$tmp/root/init2" <<'INIT2'
+#!/bin/sh
+set -eu
+/bin/busybox --install -s /bin
 mkdir -p /sys/fs/cgroup
 mount -t cgroup2 none /sys/fs/cgroup
 echo +memory +pids > /sys/fs/cgroup/cgroup.subtree_control
@@ -48,9 +68,16 @@ if AAG_HOST_VM_TEST=1 /cgroup.test -test.v -test.run='^TestRealRevocation$'; the
  echo AAG_510_CGROUP_PASS
 else
  echo AAG_510_FAIL
+ poweroff -f
+fi
+if AAG_HOST_VM_TEST=1 /aag selftest-kernel; then
+ echo AAG_510_OCI_PASS
+else
+ echo AAG_510_FAIL
 fi
 poweroff -f
-INIT
+INIT2
+chmod 0755 "$tmp/root/init2"
 chmod 0755 "$tmp/root/init"
 (
  cd "$tmp/root"
@@ -61,4 +88,5 @@ test -f "$kernel"
 timeout 240 qemu-system-x86_64 -machine accel=tcg -cpu max -smp 2 -m 768 -display none -serial stdio -monitor none -net none -no-reboot -kernel "$kernel" -initrd "$tmp/initramfs.gz" -append 'console=ttyS0 quiet panic=-1 cgroup_no_v1=all cgroup_enable=memory rdinit=/init' | tee "$tmp/guest.log"
 grep -q 'AAG_KERNEL=5.10.' "$tmp/guest.log"
 grep -q 'AAG_510_CGROUP_PASS' "$tmp/guest.log"
+grep -q 'AAG_510_OCI_PASS' "$tmp/guest.log"
 ! grep -q 'AAG_510_FAIL' "$tmp/guest.log"

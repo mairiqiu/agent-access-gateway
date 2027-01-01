@@ -381,63 +381,100 @@ func guardedPIDs(dir string) ([]int, error) {
 	return ids, nil
 }
 func under(dir, p string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+
+// Fatal signals may cause a transient change in the frozen event while a
+// task exits. Re-confirm frozen or already empty, while the parent's freeze
+// request remains set. Never unfreeze to finish revocation.
+func (g *Group) frozenOrEmpty(ctx context.Context) (bool, error) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		request, e := os.ReadFile(filepath.Join(g.dir, "cgroup.freeze"))
+		if e != nil {
+			return false, e
+		}
+		if strings.TrimSpace(string(request)) != "1" {
+			return false, errors.New("owned freeze request was removed")
+		}
+		ev, e := events(g.dir)
+		if e != nil {
+			return false, e
+		}
+		if ev["populated"] == 0 {
+			return true, nil
+		}
+		if ev["frozen"] == 1 {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
 func (g *Group) freezeKill(ctx context.Context) error {
-	// On failure keep the freeze requested, do not allow another launch, and
-	// never report successful revocation without populated=0. Root admins are
-	// trusted not to write/migrate tasks into this service-owned subtree.
+	// A failure leaves freeze requested and no further launch permitted.
 	if e := writeControl(g.dir, "cgroup.freeze", "1"); e != nil {
 		return e
 	}
-	if e := waitEvent(ctx, g.dir, "frozen", 1); e != nil {
-		return e
-	}
-	ids, e := guardedPIDs(g.dir)
-	if e != nil {
-		return e
-	}
-	for _, pid := range ids {
-		if e = ctx.Err(); e != nil {
-			return e
-		}
-		fd, e := unix.PidfdOpen(pid, 0)
-		if errors.Is(e, unix.ESRCH) {
-			continue
-		}
+	for {
+		empty, e := g.frozenOrEmpty(ctx)
 		if e != nil {
 			return e
 		}
-		// Confirm scope AFTER pinning the process. A recycled PID outside the
-		// subtree is not signalled. pidfd prevents a later recycle targeting it.
-		p, e := Member(pid)
-		if os.IsNotExist(e) || errors.Is(e, unix.ESRCH) {
-			_ = unix.Close(fd)
-			continue
+		if empty {
+			return nil
 		}
+		ids, e := guardedPIDs(g.dir)
 		if e != nil {
-			_ = unix.Close(fd)
 			return e
 		}
-		if !under(g.dir, p) {
+		for _, pid := range ids {
+			if e = ctx.Err(); e != nil {
+				return e
+			}
+			fd, e := unix.PidfdOpen(pid, 0)
+			if errors.Is(e, unix.ESRCH) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			empty, e = g.frozenOrEmpty(ctx)
+			if e != nil || empty {
+				_ = unix.Close(fd)
+				return e
+			}
+			// Check membership AFTER opening the pidfd and confirming freeze. A
+			// recycled PID outside our private group is never a signal target.
+			p, e := Member(pid)
+			if os.IsNotExist(e) || errors.Is(e, unix.ESRCH) {
+				_ = unix.Close(fd)
+				continue
+			}
+			if e != nil {
+				_ = unix.Close(fd)
+				return e
+			}
+			if !under(g.dir, p) {
+				_ = unix.Close(fd)
+				continue
+			}
+			e = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 			_ = unix.Close(fd)
-			continue
+			if e != nil && !errors.Is(e, unix.ESRCH) {
+				return e
+			}
 		}
-		ev, e := events(g.dir)
-		if e != nil || ev["frozen"] != 1 {
-			_ = unix.Close(fd)
-			return errors.New("owned cgroup lost confirmed freeze")
-		}
-		e = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
-		_ = unix.Close(fd)
-		if e != nil && !errors.Is(e, unix.ESRCH) {
-			return e
+		// Tasks killed while frozen may leave asynchronously. Re-enumerate if
+		// anything remains rather than assuming the first enumeration was full.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	// Linux cgroup v2 freezer allows fatal signals to terminate frozen tasks.
-	// Never thaw partially signalled groups. No numeric PID signal fallback.
-	if e = waitEvent(ctx, g.dir, "populated", 0); e != nil {
-		return e
-	}
-	return nil
 }
 func (g *Group) Close() error {
 	g.mu.Lock()

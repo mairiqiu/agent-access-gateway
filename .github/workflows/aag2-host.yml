@@ -26,6 +26,15 @@ jobs:
           uname -a
           CGO_ENABLED=0 go test -c -o /tmp/aag-cgroup.test ./internal/cgroup
           sudo env AAG_HOST_VM_TEST=1 /tmp/aag-cgroup.test -test.v -test.run='^TestRealRevocation$'
+      - name: Verified standalone Host and real crun lifecycle
+        run: |
+          sudo apt-get update -qq
+          bash scripts/fetch-assets.sh
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          file aag
+          ls -lh aag
+          ./aag doctor
+          sudo env AAG_HOST_VM_TEST=1 ./aag selftest-kernel
   kernel-510:
     if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-host'
     runs-on: ubuntu-24.04
@@ -43,4 +52,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 debian-archive-keyring cpio
       - name: Actual Debian Linux 5.10 kernel, offline QEMU guest
-        run: bash scripts/test-kernel-510.sh
+        run: |
+          bash scripts/fetch-assets.sh
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          bash scripts/test-kernel-510.sh

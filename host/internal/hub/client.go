@@ -37,7 +37,7 @@ func ValidFingerprint(s string) bool {
 	return e == nil && len(b) == 32 && base64.RawStdEncoding.EncodeToString(b) == strings.TrimPrefix(s, "SHA256:")
 }
 func ValidPath(s string) bool {
-	return len(s) > 1 && len(s) <= 4096 && path.IsAbs(s) && path.Clean(s) == s && !strings.ContainsAny(s, "\x00\r\n\\")
+	return len(s) > 1 && len(s) <= 1024 && path.IsAbs(s) && path.Clean(s) == s && !strings.ContainsAny(s, "\x00\r\n\\")
 }
 func RandomID() (string, error) {
 	var b [16]byte
@@ -134,6 +134,13 @@ type PairReply struct {
 	Status       string `json:"status"`
 	HubPublicKey string `json:"hub_public_key"`
 }
+type HTTPError struct {
+	Method string
+	Status int
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("Hub %s refused HTTP %d", e.Method, e.Status) }
+
 type Client struct {
 	Identity Identity
 	HTTP     *http.Client
@@ -277,7 +284,7 @@ func (c Client) call(ctx context.Context, method string, fields map[string]any, 
 		return e
 	}
 	if status != 200 && status != 202 {
-		return fmt.Errorf("Hub %s refused HTTP %d", method, status)
+		return &HTTPError{Method: method, Status: status}
 	}
 	var signed Envelope
 	if e = decodeStrict(raw, &signed); e != nil {
@@ -373,7 +380,7 @@ func (c Client) Lease(ctx context.Context, s Session) (Lease, error) {
 		return r, errors.New("too many directory grants")
 	}
 	for _, g := range r.Grants {
-		if !ValidID(g.RequestID) || !ValidID(g.ResourceID) || !ValidPath(g.Path) || g.MountPath != "/aag/grants/"+g.ResourceID || (g.Mode != ReadOnly && g.Mode != ReadWrite) || g.ExpiresAt <= now.UnixMilli() || g.ExpiresAt > r.ExpiresAt || ids[g.ResourceID] || reqs[g.RequestID] {
+		if !ValidID(g.RequestID) || !ValidID(g.ResourceID) || !ValidPath(g.Path) || g.MountPath != "/aag/grants/"+g.ResourceID || (g.Mode != ReadOnly && g.Mode != ReadWrite) || g.ExpiresAt <= now.UnixMilli() || g.ExpiresAt > r.ExpiresAt || r.LeaseUntil > g.ExpiresAt || ids[g.ResourceID] || reqs[g.RequestID] {
 			return r, errors.New("invalid directory grant scope")
 		}
 		ids[g.ResourceID] = true
@@ -382,7 +389,7 @@ func (c Client) Lease(ctx context.Context, s Session) (Lease, error) {
 	return r, nil
 }
 func (c Client) Request(ctx context.Context, s Session, kind, res, mode string, ttl int) (RequestResult, error) {
-	if !ValidID(s.SessionID) || !ValidID(res) || ttl < 1 || ttl > 3600 || ((kind != "directory" || mode != "ro" && mode != "rw") && (kind != "command" || mode != "once")) {
+	if !ValidID(s.SessionID) || !ValidID(res) || ttl < 1 || (kind == "directory" && ttl > 86400 || kind == "command" && ttl > 300) || ((kind != "directory" || mode != "ro" && mode != "rw") && (kind != "command" || mode != "once")) {
 		return RequestResult{}, errors.New("invalid request scope")
 	}
 	var r RequestResult
