@@ -1,0 +1,35 @@
+name: AAG2 candidate UI acceptance
+on:
+  push:
+    branches: [feature/aag2-ui]
+permissions:
+  contents: read
+jobs:
+  isolated-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e154a34268dec06f20e20a3358757d883dfe1619
+          path: .aag2-hub-fixture-checkout
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Presentation model type check
+        run: npx --no-install tsc --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM web/aag2/models.ts web/aag2/intent.ts web/aag2/wire-source.ts web/aag2/fixture/source.ts
+      - run: npx --no-install playwright-core install --with-deps chromium
+      - name: Synthetic fixture-only desktop and mobile acceptance
+        run: |
+          node scripts/build-aag2-ui.mjs --fixture
+          node --test test/aag2-ui.fixture.e2e.mjs
+      - name: Actual candidate Hub and fresh D1 browser acceptance (local TLS only)
+        run: |
+          node scripts/build-aag2-ui.mjs
+          AAG2_HUB_CHECKOUT="$PWD/.aag2-hub-fixture-checkout" node --test test/aag2-ui.hub.e2e.mjs

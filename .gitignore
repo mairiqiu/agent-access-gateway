@@ -19,3 +19,7 @@ wrangler.deploy.json
 /test-results/
 
 /.preview-wrangler-*.json
+
+# Independent AAG2 candidate builds
+.aag2-ui-build/
+.aag2-ui-fixture/
