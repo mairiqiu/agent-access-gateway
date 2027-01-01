@@ -19,7 +19,7 @@ flowchart LR
 **这轮实现的是本地执行边界与可移植 HTTPS 合同。** fixture 控制中心使用内存
 LeaseStore、随机签名密钥与独立 TLS 证书；不使用生产账户、域名或密钥。
 接口通过 Checker/LeaseStore 抽象；Worker/D1 是将来的一个 adapter，不是
-运行时依赖。Token 绑定 ID、Agent、工作区、路径、模式、过期时间、每次
+运行时依赖。Token 绑定 ID、Agent、设备、工作区、路径、模式、过期时间、每次
 查询的随机 nonce，必须实时验证，失败即拒绝。
 
 ### 实际原型命令
@@ -40,7 +40,7 @@ sudo env AAG2_DISPOSABLE_FIXTURE=1 AAG2_SSH_FIXTURE=1 ./aag demo --fixture
 ```
 
 单 Go ELF 嵌入已验签、固定 SHA-256 的静态 crun 1.32 和静态 BusyBox。
-运行时不需要系统 Docker、Podman、crun 或 BusyBox。测试构建仍需要 Go、
+运行时不需要系统 Docker、Podman、crun 或 BusyBox。测试构建仍需要 Go、静态 C 编译器（仅 FD 检测程序）、
 GPG 和来自签名 APT 源的 BusyBox；见 LICENSES.md（不发布内嵌二进制）。
 
 ### 硬隔离与撤销设计
@@ -76,7 +76,7 @@ GPG 和来自签名 APT 源的 BusyBox；见 LICENSES.md（不发布内嵌二进
 
 SSH fixture 启动独立 loopback sshd、两把临时公钥与 per-key forced command，
 用一次性 VM **既有**普通用户进入 Go `aag daemon --fixture` 的 Unix socket，
-再启动真实 OCI 工作区。不会建立真实账户、改全局 SSH、重启 SSH 或 systemd。
+再启动真实 OCI 工作区。在私有 mount namespace 的临时 /run 内准备 sshd 所需目录，不会建立真实账户、改全局 SSH、重启 SSH 或 systemd。
 IPC 用 SO_PEERCRED 核验该普通传输 UID，Agent 名取自 root 管理的强制命令。
 此测试只证明标准 SSH 数据路径，不宣称同一 UID 的生产身份隔离已经完成；
 生产必须加入每个会话的可验证密钥绑定、专用低权限账号、禁止宿主 shell、
@@ -103,3 +103,5 @@ recovery、失败故障注入、并发 grant/撤销、Red Team 安全评估、�
 RO 写入失败、RW 只改指定目录；符号链接和子挂载拒绝；保持打开的文件
 描述符时撤销会结束整组进程；重新进入时无旧目录许可、工作区仍存在；
 到期与控制面断线同样终止会话。CI 日志中必须真的看到这些 PASS 才算通过。
+
+实际测试结果见 [VALIDATION.md](VALIDATION.md)。

@@ -11,7 +11,7 @@ func TestPermitBound(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	id, _ := RandomID()
 	nonce, _ := RandomID()
-	l := Lease{id, "alpha", "alpha", "docs", ReadOnly, time.Now().Add(time.Minute).UnixMilli()}
+	l := Lease{id, "alpha", "fixture-device", "alpha", "docs", ReadOnly, time.Now().Add(time.Minute).UnixMilli()}
 	p := Sign(priv, l, nonce)
 	if e := Verify(pub, p, l, nonce, time.Now()); e != nil {
 		t.Fatal(e)
@@ -20,6 +20,11 @@ func TestPermitBound(t *testing.T) {
 	changed.Mode = ReadWrite
 	if Verify(pub, p, changed, nonce, time.Now()) == nil {
 		t.Fatal("scope changed")
+	}
+	changed = l
+	changed.Device = "another-device"
+	if Verify(pub, p, changed, nonce, time.Now()) == nil {
+		t.Fatal("cross-device permit accepted")
 	}
 	n2, _ := RandomID()
 	if Verify(pub, p, l, n2, time.Now()) == nil {

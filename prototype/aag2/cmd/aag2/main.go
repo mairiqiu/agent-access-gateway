@@ -258,7 +258,7 @@ func (c *fixtureController) lease(agent, dir string, mode core.Mode, ttl time.Du
 	if e != nil {
 		return core.Lease{}, e
 	}
-	l := core.Lease{ID: id, Agent: agent, Workspace: agent, Directory: dir, Mode: mode, Expires: time.Now().Add(ttl).UnixMilli()}
+	l := core.Lease{ID: id, Agent: agent, Device: "fixture-device", Workspace: agent, Directory: dir, Mode: mode, Expires: time.Now().Add(ttl).UnixMilli()}
 	if e = l.Validate(time.Now()); e != nil {
 		return l, e
 	}
@@ -519,7 +519,19 @@ func demo() (ret error) {
 	if e = test("unsigned/unapproved session denied", "alpha", "", core.NoDirectory, false, "echo SHOULD_NOT_RUN", "controller denied", nil); e != nil {
 		return e
 	}
+	wrongDevice, e := controller.lease("alpha", "", core.NoDirectory, 45*time.Second, false)
+	if e != nil {
+		return e
+	}
+	wrongDevice.Device = "another-device"
+	controller.store.approve(wrongDevice)
+	if e = runCase(f, controller, "signed grant for a different device refused", wrongDevice, "echo SHOULD_NOT_RUN", "permit belongs to a different device", nil); e != nil {
+		return e
+	}
 	proof := fmt.Sprintf(`test "$(id -u)" = 1000
+grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/$$/status
+grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/$$/status
+grep -q '^Seccomp:[[:space:]]*2$' /proc/$$/status
 test ! -e /grant/visible
 test ! -e %s
 test ! -e /root/.ssh
@@ -527,7 +539,7 @@ test ! -e /var/run/docker.sock
 test -z "$(ip route)"
 if touch /bin/unexpected 2>/dev/null; then exit 11; fi
 echo private > /workspace/own
-echo "uid=1000; no directory grant, no host socket, no route"`, filepath.Join(f, "host-only", "secret"))
+echo "uid=1000; zero effective caps; no-new-privileges; seccomp active; no directory grant, no host socket, no route"`, filepath.Join(f, "host-only", "secret"))
 	if e = test("no directory grant / isolated root and workspace", "alpha", "", core.NoDirectory, true, proof, "", nil); e != nil {
 		return e
 	}
@@ -603,8 +615,11 @@ func fixtureOperationDemo(root string, c *fixtureController) error {
 	if e != nil {
 		return e
 	}
-	op := core.Operation{ID: id, Agent: "alpha", Action: "fixture-stat", Resource: "host-private-marker", Expires: time.Now().Add(20 * time.Second).UnixMilli()}
+	op := core.Operation{ID: id, Agent: "alpha", Device: "fixture-device", Action: "fixture-stat", Resource: "host-private-marker", Expires: time.Now().Add(20 * time.Second).UnixMilli()}
 	run := func(o core.Operation) error {
+		if o.Device != "fixture-device" {
+			return errors.New("wrong exact fixture target")
+		}
 		if e := check.Consume(context.Background(), o); e != nil {
 			return e
 		}
@@ -628,6 +643,11 @@ func fixtureOperationDemo(root string, c *fixtureController) error {
 	bad.Resource = "arbitrary-path"
 	if run(bad) == nil {
 		return errors.New("altered privileged action ran")
+	}
+	bad = op
+	bad.Device = "another-device"
+	if run(bad) == nil {
+		return errors.New("cross-device privileged action ran")
 	}
 	if e = run(op); e != nil {
 		return e

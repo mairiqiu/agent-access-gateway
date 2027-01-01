@@ -50,7 +50,7 @@ func TestFixtureTLSAndControl(t *testing.T) {
 		t.Fatal("revoked lease accepted")
 	}
 	id, _ := core.RandomID()
-	o := core.Operation{ID: id, Agent: "alpha", Action: "fixture-stat", Resource: "host-private-marker", Expires: time.Now().Add(10 * time.Second).UnixMilli()}
+	o := core.Operation{ID: id, Agent: "alpha", Device: "fixture-device", Action: "fixture-stat", Resource: "host-private-marker", Expires: time.Now().Add(10 * time.Second).UnixMilli()}
 	c.store.approveOperation(o)
 	if e = check.Consume(context.Background(), o); e != nil {
 		t.Fatal(e)

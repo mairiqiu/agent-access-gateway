@@ -14,13 +14,14 @@ import (
 type Operation struct {
 	ID       string `json:"id"`
 	Agent    string `json:"agent"`
+	Device   string `json:"device"`
 	Action   string `json:"action"`
 	Resource string `json:"resource"`
 	Expires  int64  `json:"expiresUnixMillis"`
 }
 
 func (o Operation) Validate(now time.Time) error {
-	if !ValidID(o.ID) || !ValidName(o.Agent) || o.Action != "fixture-stat" || o.Resource != "host-private-marker" {
+	if !ValidID(o.ID) || !ValidName(o.Agent) || !ValidName(o.Device) || o.Action != "fixture-stat" || o.Resource != "host-private-marker" {
 		return errors.New("unsupported exact privileged operation")
 	}
 	if o.Expires <= now.UnixMilli() || o.Expires > now.Add(30*time.Second).UnixMilli() {

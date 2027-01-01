@@ -313,6 +313,9 @@ func runSession(c sessionConfig, check core.Checker) (ret error) {
 	if e := fixtureDir(c.Fixture); e != nil {
 		return e
 	}
+	if c.Lease.Device != "fixture-device" {
+		return errors.New("permit belongs to a different device")
+	}
 	if e := c.Lease.Validate(time.Now()); e != nil {
 		return e
 	}

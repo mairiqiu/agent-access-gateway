@@ -33,6 +33,7 @@ var token = regexp.MustCompile(`^[0-9a-f]{32}$`)
 type Lease struct {
 	ID        string `json:"id"`
 	Agent     string `json:"agent"`
+	Device    string `json:"device"`
 	Workspace string `json:"workspace"`
 	Directory string `json:"directory,omitempty"`
 	Mode      Mode   `json:"mode"`
@@ -61,7 +62,7 @@ func ValidRelative(s string) bool {
 	return true
 }
 func (l Lease) Validate(now time.Time) error {
-	if !ValidID(l.ID) || !ValidName(l.Agent) || !ValidName(l.Workspace) || l.Agent != l.Workspace {
+	if !ValidID(l.ID) || !ValidName(l.Agent) || !ValidName(l.Device) || !ValidName(l.Workspace) || l.Agent != l.Workspace {
 		return errors.New("invalid identity/workspace scope")
 	}
 	if l.Expires <= now.UnixMilli() || l.Expires > now.Add(2*time.Minute).UnixMilli() {
