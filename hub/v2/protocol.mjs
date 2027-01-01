@@ -76,6 +76,7 @@ export function pathOk(s) {
   return (
     typeof s === "string" &&
     s.length <= 1024 &&
+    e.encode(JSON.stringify(s)).length <= 1026 &&
     s.startsWith("/") &&
     s !== "/" &&
     !/[\\%\x00-\x1f\x7f]/.test(s) &&

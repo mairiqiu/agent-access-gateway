@@ -722,3 +722,49 @@ test("lease duration can shrink, replay+sliding quota are atomic, and quota neve
     429,
   );
 });
+test("host response bounds: 32 outstanding grants, encoded Unicode path limit; full signed lease stays below 64 KiB", async (t) => {
+  const f = await fixture();
+  t.after(() => f.mf.dispose());
+  const x = await trust(f);
+  assert(!pathOk("/" + "汉".repeat(342)));
+  let path = "/" + "a".repeat(1023);
+  assert(pathOk(path));
+  for (let i = 0; i < 33; i++) {
+    let row = await f.js("resources", {
+      device_id: x.dev,
+      name: "limit-" + i,
+      kind: "directory",
+      path,
+      max_mode: "ro",
+      max_ttl_seconds: 300,
+    });
+    await f.js("policies", {
+      device_id: x.dev,
+      agent_id: x.agent,
+      resource_id: row.id,
+      kind: "directory",
+      mode: "ro",
+      effect: "allow",
+      max_ttl_seconds: 240,
+    });
+    assert.equal(
+      (
+        await f.call("request", {
+          session_id: x.s.session_id,
+          kind: "directory",
+          resource_id: row.id,
+          mode: "ro",
+          ttl_seconds: 180,
+        })
+      ).http,
+      i < 32 ? 200 : 403,
+    );
+  }
+  const q = f.pre("lease", { session_id: x.s.session_id }),
+    r = await f.post(q.path, q.wire),
+    b = await r.text();
+  assert.equal(r.status, 200);
+  assert(Buffer.byteLength(b) < 65536);
+  const lease = JSON.parse(Buffer.from(JSON.parse(b).payload, "base64url"));
+  assert.equal(lease.grants.length, 32);
+});

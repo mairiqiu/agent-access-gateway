@@ -1,0 +1,147 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// Wire test: does not mount directories, start an SSH daemon, claim successful host execution or touch real devices.
+func TestRealHostWire(t *testing.T) {
+	state, repo := os.Getenv("AAG_WIRE_STATE"), os.Getenv("AAG_WIRE_REPO")
+	var ready struct {
+		Origin string
+		Code   string `json:"pairing_code"`
+		Pin    []byte `json:"hub_public_key"`
+		CA     string `json:"ca_file"`
+	}
+	b, e := os.ReadFile(filepath.Join(state, "ready.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = json.Unmarshal(b, &ready); e != nil {
+		t.Fatal(e)
+	}
+	ca, e := os.ReadFile(ready.CA)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("missing test CA")
+	}
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}, Timeout: 5 * time.Second}
+	ctx := context.Background()
+	owner := func(route string, v map[string]any) string {
+		t.Helper()
+		b, e := json.Marshal(v)
+		if e != nil {
+			t.Fatal(e)
+		}
+		cmd := exec.Command("node", filepath.Join(repo, "hub/v2/interop/owner.mjs"), "--state", state, "POST", route, "-")
+		cmd.Stdin = bytes.NewReader(b)
+		out, e := cmd.Output()
+		if e != nil {
+			t.Fatalf("owner %s: %v", route, e)
+		}
+		var r map[string]any
+		if e = json.Unmarshal(out, &r); e != nil {
+			t.Fatal(e)
+		}
+		s, _ := r["id"].(string)
+		return s
+	}
+	ident, e := Pair(ctx, hc, ready.Origin, "real-host-wire", ready.Code, ready.Pin)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c := Client{Identity: ident, HTTP: hc}
+	pending, e := c.Status(ctx)
+	if e != nil || pending.Status != "pending" {
+		t.Fatalf("pending: %v", e)
+	}
+	owner("devices/"+ident.DeviceID+"/approve", map[string]any{})
+	pub, _, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var blob bytes.Buffer
+	for _, p := range [][]byte{[]byte("ssh-ed25519"), pub} {
+		if e = binary.Write(&blob, binary.BigEndian, uint32(len(p))); e != nil {
+			t.Fatal(e)
+		}
+		blob.Write(p)
+	}
+	digest := sha256.Sum256(blob.Bytes())
+	fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
+	aid := owner("agents", map[string]any{"name": "Go wire", "public_key": "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob.Bytes())})
+	k, e := c.KeyCheck(ctx, fp)
+	if e != nil || k.AgentID != aid {
+		t.Fatalf("key-check: %v", e)
+	}
+	policy := func(kind, mode, effect string, rid any, n int) {
+		t.Helper()
+		owner("policies", map[string]any{"device_id": ident.DeviceID, "agent_id": aid, "resource_id": rid, "kind": kind, "mode": mode, "effect": effect, "max_ttl_seconds": n})
+	}
+	policy("session", "shell", "allow", nil, 300)
+	s, e := c.SessionOpen(ctx, fp, aid, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	l, e := c.Lease(ctx, s)
+	if e != nil || l.Status != "active" || len(l.Grants) != 0 {
+		t.Fatalf("initial lease: %v", e)
+	}
+	rid := owner("resources", map[string]any{"device_id": ident.DeviceID, "name": "wire dir", "kind": "directory", "path": "/srv/fixture/path", "max_mode": "ro", "max_ttl_seconds": 60})
+	policy("directory", "ro", "ask", rid, 60)
+	req, e := c.Request(ctx, s, "directory", rid, "ro", 40)
+	if e != nil || req.Status != "pending" {
+		t.Fatalf("directory request: %v", e)
+	}
+	owner("requests/"+req.RequestID+"/approve", map[string]any{})
+	l, e = c.Lease(ctx, s)
+	if e != nil || len(l.Grants) != 1 || l.Grants[0].ResourceID != rid {
+		t.Fatalf("authorized directory: %v", e)
+	}
+	rid = owner("resources", map[string]any{"device_id": ident.DeviceID, "name": "wire action", "kind": "command", "action": "fixture-stat", "max_mode": "once", "max_ttl_seconds": 60})
+	policy("command", "once", "ask", rid, 60)
+	op, e := c.Request(ctx, s, "command", rid, "once", 40)
+	if e != nil {
+		t.Fatal(e)
+	}
+	owner("requests/"+op.RequestID+"/approve", map[string]any{})
+	if _, e = c.Consume(ctx, s, op.RequestID, rid, "fixture-stat"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = c.Consume(ctx, s, op.RequestID, rid, "fixture-stat"); e == nil {
+		t.Fatal("duplicate claim accepted")
+	}
+	report := Outcome{SessionID: s.SessionID, Kind: "command", SubjectID: op.RequestID, ResourceID: rid, Action: "fixture-stat", Result: "failed"}
+	if e = c.Report(ctx, report); e != nil {
+		t.Fatal(e)
+	}
+	if e = c.Report(ctx, report); e != nil {
+		t.Fatal(e)
+	}
+	owner("sessions/"+s.SessionID+"/revoke", map[string]any{})
+	if _, e = c.Lease(ctx, s); e == nil {
+		t.Fatal("revoked lease accepted")
+	}
+	if e = c.Report(ctx, Outcome{SessionID: s.SessionID, Kind: "session", SubjectID: s.SessionID, Result: "stopped"}); e != nil {
+		t.Fatal(e)
+	}
+	t.Log("Go Host -> strict loopback TLS -> actual Worker/D1 wire passed; not an SSH/crun or command-execution test")
+}

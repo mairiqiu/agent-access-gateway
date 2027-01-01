@@ -318,7 +318,7 @@ export class Hub {
    FROM eligible_sessions s JOIN resources r ON r.device_id=s.device_id AND r.status='enabled' JOIN policies p ON p.resource_id=r.id AND p.device_id=s.device_id AND p.agent_id=s.agent_id AND p.kind=r.kind AND p.status='enabled'
    WHERE s.id=? AND s.device_id=? AND s.status='active' AND s.expires_at>? AND r.id=? AND r.kind=? AND p.mode=? AND p.effect IN ('allow','ask') AND (r.kind!='command' OR p.effect='ask') AND ?<=min(p.max_ttl_seconds,r.max_ttl_seconds)
     AND NOT EXISTS(SELECT 1 FROM requests x WHERE x.session_id=s.id AND x.resource_id=r.id AND x.status IN ('pending','approved') AND x.expires_at>?)
-    AND (SELECT count(*) FROM requests x WHERE x.session_id=s.id AND x.status IN ('pending','approved') AND x.expires_at>?)<64 RETURNING *`,
+    AND (SELECT count(*) FROM requests x WHERE x.session_id=s.id AND x.status IN ('pending','approved') AND x.expires_at>?)<32 RETURNING *`,
             rand(),
             t,
             p.ttl_seconds,
