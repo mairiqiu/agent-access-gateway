@@ -15,6 +15,8 @@ test("coherent V2 Worker entrypoint: neutral public arcade, private UI assets, r
   const publicHome=await f(origin+"/");assert.equal(publicHome.status,200);const homepage=await publicHome.text();assert.match(homepage,/Neon Swarm/);assert.doesNotMatch(homepage,/Agent Access Gateway|\/console|\/api\/v2/);assert.match(publicHome.headers.get("content-security-policy"),/connect-src 'none'/);
   const child=await f(origin+"/.arcade/neon");assert.equal(child.status,200);assert.match(child.headers.get("content-security-policy"),/sandbox allow-scripts/);
   const admin=await f(origin+"/console"),other=await f(origin+"/console");assert.equal(admin.status,200);assert.notEqual(admin.headers.get("content-security-policy"),other.headers.get("content-security-policy"));assert.match(await admin.text(),/\/console\/ui\.js/);assert.match(admin.headers.get("content-security-policy"),/frame-ancestors 'none'/);
+  const logo=await f(origin+"/console/logo.svg");assert.equal(logo.status,200);assert.equal(await logo.text(),readFileSync("web/assets/aag-logo.svg","utf8"));
+  const favicon=await f(origin+"/console/favicon.svg");assert.equal(favicon.status,200);assert.equal(await favicon.text(),readFileSync("web/assets/aag-favicon.svg","utf8"));
   const script=await f(origin+"/console/ui.js");assert.equal(script.status,200);assert.doesNotMatch(await script.text(),/aag2-fixture-demo-only|fixture-generated-example-only|NAS 演示机/);
   assert.equal((await f("http://owner.example/console")).status,403);
   assert.equal((await f(origin+"/api/v2/admin/devices")).status,401);

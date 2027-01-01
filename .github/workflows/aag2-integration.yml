@@ -52,9 +52,14 @@ jobs:
         working-directory: host
         run: |
           bash scripts/fetch-assets.sh
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o aag ./cmd/aag
           file ./aag
           ls -lh ./aag
+          sha256sum ./aag
+          GOCACHE="$RUNNER_TEMP/aag-repeat-go-cache" GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -a -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o "$RUNNER_TEMP/aag-repeat" ./cmd/aag
+          cmp ./aag "$RUNNER_TEMP/aag-repeat"
+          echo 'PASS byte-identical repeat build with exact pinned embedded assets and same builder'
+          rm -- "$RUNNER_TEMP/aag-repeat"
       - name: Real PC/mobile Chromium owner approvals, HTTPS Hub, D1, SSH, OCI and exact uninstall
         env:
           AAG2_BROWSER_TEST: '1'
@@ -88,5 +93,5 @@ jobs:
       - name: Actual Debian 5.10 kernel and verified sealed crun, offline QEMU
         run: |
           bash scripts/fetch-assets.sh
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+          GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o aag ./cmd/aag
           bash scripts/test-kernel-510.sh

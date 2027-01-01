@@ -75,7 +75,7 @@ cat "$tmp/rollback-after.log";grep -q 'injected post-service disposable rollback
 for p in /var/lib/aag /etc/aag /usr/local/bin/aag /usr/local/libexec/aag /etc/ssh/sshd_config.d/70-aag-agent.conf /etc/systemd/system/aag-host.service; do test ! -e "$p";done
 ! getent passwd agent; ! getent group agent
 snapshot > "$tmp/after-service-rollback"; cmp "$tmp/before" "$tmp/after-service-rollback"
-echo 'PASS real post-service rollback after daemon becomes ready' 
+echo 'PASS real post-service rollback after daemon becomes ready'
 
 sudo "$binary" install --apply
 installed=1

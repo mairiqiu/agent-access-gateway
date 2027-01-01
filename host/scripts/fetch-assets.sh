@@ -30,21 +30,26 @@ runtimeassets/generated/crun-amd64 --version
 # authenticated index; no use of unsigned downloads or a host shell fallback.
 (
  cd "$tmp"
- apt-get download busybox-static
+ apt-get download busybox-static=1:1.36.1-6ubuntu3.1
  packages=( busybox-static_*.deb )
  test "${#packages[@]}" -eq 1
+ test "$(sha256sum "${packages[0]}" | cut -d' ' -f1)" = 944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed
  dpkg-deb -x "${packages[0]}" bb
  if [[ -f bb/usr/bin/busybox ]]; then bin=bb/usr/bin/busybox; else bin=bb/bin/busybox; fi
  file "$bin" | grep -q 'statically linked'
+ test "$(sha256sum "$bin" | cut -d' ' -f1)" = dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14
  dpkg-deb -f "${packages[0]}" Package Version Architecture
  sha256sum "${packages[0]}" "$bin"
  install -m 0755 "$bin" "$OLDPWD/runtimeassets/generated/busybox"
  if [[ -f bb/usr/share/doc/busybox-static/copyright ]]; then cp bb/usr/share/doc/busybox-static/copyright "$OLDPWD/assets/busybox-copyright"; fi
 )
-cc -static -Os -s -Wall -Wextra -Werror -o runtimeassets/generated/fdcheck scripts/fdcheck.c
+cc -static -Os -s -fno-ident -Wl,--build-id=none -Wall -Wextra -Werror -o runtimeassets/generated/fdcheck scripts/fdcheck.c
 file runtimeassets/generated/fdcheck | grep -q 'statically linked'
 printf '%s\n' "crun upstream tag 1.32; pinned release digest; verified primary signing fingerprint C2428CD75720FACDCF76B6EA17DE5ECB75A1100E" > assets/build-manifest.txt
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o runtimeassets/generated/aag-guest ./cmd/aag-guest
+GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w -buildid=" -o runtimeassets/generated/aag-guest ./cmd/aag-guest
 file runtimeassets/generated/aag-guest | grep -q 'statically linked'
 sha256sum runtimeassets/generated/crun-amd64 runtimeassets/generated/busybox runtimeassets/generated/fdcheck runtimeassets/generated/aag-guest >> assets/build-manifest.txt
+go version >> assets/build-manifest.txt
+cc --version | sed -n '1p' >> assets/build-manifest.txt
+dpkg-query -W libc6-dev >> assets/build-manifest.txt
 cat assets/build-manifest.txt

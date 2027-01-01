@@ -41,6 +41,8 @@ Modern systemd+SSH+browser integration uses the separately provisioned Ubuntu
 hosted runner. The combination does not certify every NAS kernel or OpenSSH/PAM
 configuration. Check exact CI outcomes before presenting any test as passed.
 
+The integrated builder verifies exact crun/BusyBox input digests and the signed Debian test kernel package, logs build provenance, and compares two candidate Host builds on the same disposable builder. The UI-only generated module is under its compressed size budget. The selected SVG logo/favicon are verified byte-for-byte by a real local Worker route. This does not yet claim reproducibility across different distribution toolchains.
+
 No `wrangler deploy`, production D1 migration, release artifact, NAS/VPS access,
 or main ref change is included. A real deployment, owner-configured authentication
 secrets, notification providers, signed redistributable binary licensing,

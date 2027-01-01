@@ -45,7 +45,9 @@ not equivalent to a VM against an unknown kernel vulnerability.
 
 CI is pinned to the **feature branch only**; no deployment credentials, no
 production mutations. `aag doctor` and `aag install --dry-run` do not change the
-machine. The disposable installer requires x86-64 Linux, systemd PID 1,
+machine. The integrated runner verifies exact pinned BusyBox package and
+embedded binary SHA-256, crun signature/digest and repeat-build equality on
+the same builder; toolchain versions are logged. The disposable installer requires x86-64 Linux, systemd PID 1,
 cgroup v2 with memory/pids, user namespaces, clone3 with atomic cgroup placement,
 pidfds, openat2, and standard OpenSSH with a compatible existing configuration
 and PAM policy. Root-owned non-writable system parents and executable
@@ -55,7 +57,7 @@ and PAM policy. Root-owned non-writable system parents and executable
 # In a fresh throwaway VM ONLY:
 cd host
 bash scripts/fetch-assets.sh
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o aag ./cmd/aag
+GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w -buildid=' -o aag ./cmd/aag
 ./aag doctor
 ./aag install --dry-run
 sudo ./aag install --apply

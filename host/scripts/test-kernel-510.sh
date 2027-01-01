@@ -14,12 +14,14 @@ apt-get "${apt_opts[@]}" update -qq
 (
  cd "$tmp/packages"
  apt-get "${apt_opts[@]}" download linux-image-5.10.0-32-amd64=5.10.223-1
- apt-get download busybox-static
+ apt-get download busybox-static=1:1.36.1-6ubuntu3.1
 )
 kernel_pkg=( "$tmp"/packages/linux-image-5.10.0-32-amd64_*.deb )
 bb_pkg=( "$tmp"/packages/busybox-static_*.deb )
 test "${#kernel_pkg[@]}" -eq 1 && test "${#bb_pkg[@]}" -eq 1
 sha256sum "${kernel_pkg[0]}" "${bb_pkg[0]}"
+test "$(sha256sum "${kernel_pkg[0]}"|cut -d' ' -f1)" = 86a6792f3a03ab15a643f385830cdaa921f15e3e9c8bf63aa55a9243c62fc797
+test "$(sha256sum "${bb_pkg[0]}"|cut -d' ' -f1)" = 944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed
 dpkg-deb -f "${kernel_pkg[0]}" Package Version Architecture
 dpkg-deb -x "${kernel_pkg[0]}" "$tmp/kernel"
 dpkg-deb -x "${bb_pkg[0]}" "$tmp/busybox"
