@@ -1,3 +1,7 @@
+import {
+  approvalLink,
+  canonicalApprovalOrigin,
+} from "../shared/approval-links.mjs";
 // Only the owner can choose a public HTTPS Bark destination. Agent input and
 // provider responses can never select an endpoint or change notification text.
 const providers = ["bark", "telegram", "pushplus", "serverchan"];
@@ -137,7 +141,7 @@ function channel(provider, row, env) {
 const rowFor = (db, provider) =>
   q(
     db,
-    "SELECT provider,sealed,legacy,enabled,rev FROM notification_channels WHERE provider=?",
+    "SELECT provider,sealed,legacy,enabled,rev,link_origin FROM notification_channels WHERE provider=?",
     provider,
   ).first();
 async function publicChannel(provider, row, env, db) {
@@ -150,12 +154,13 @@ async function publicChannel(provider, row, env, db) {
   return {
     ...state,
     barkMode: custom || !state.configured ? "custom" : "official",
+    linkOrigin: row?.link_origin || null,
   };
 }
 export async function notificationSettings(db, env) {
   const { results } = await db
     .prepare(
-      "SELECT provider,sealed,legacy,enabled,rev FROM notification_channels",
+      "SELECT provider,sealed,legacy,enabled,rev,link_origin FROM notification_channels",
     )
     .all();
   return {
@@ -181,14 +186,19 @@ async function audit(db, provider, detail) {
 }
 // An accepted response means only that the service accepted a message. Never
 // pass provider response text/diagnostics/URLs back to the browser or logs.
-async function transfer(p, c, purpose) {
+async function transfer(p, c, purpose, link = null) {
   const title = purpose === "test" ? "通知测试" : "授权提醒",
     text = purpose === "test" ? testText : pendingText;
   let url, data;
   switch (p) {
     case "bark":
       url = (Object.hasOwn(c, "server") ? c.server : barkOfficial) + "/push";
-      data = { device_key: c.key, title, body: text };
+      data = {
+        device_key: c.key,
+        title,
+        body: text,
+        ...(link ? { url: link } : {}),
+      };
       break;
     case "telegram":
       url = "https://api.telegram.org/bot" + c.key + "/sendMessage";
@@ -252,7 +262,7 @@ async function transfer(p, c, purpose) {
     ? result?.ok === true
     : result?.code === (p === "serverchan" ? 0 : 200);
 }
-async function deliver(db, env, row, p, purpose) {
+async function deliver(db, env, row, p, purpose, adminPath, target = null) {
   const state = channel(p, row, env);
   if (!state.configured || (purpose === "pending" && !state.enabled))
     return "disabled";
@@ -273,17 +283,21 @@ async function deliver(db, env, row, p, purpose) {
         ? { key: env.BARK_DEVICE_KEY }
         : await open(db, p, row.sealed),
     );
-    if (await transfer(p, value, purpose)) status = "accepted";
+    const link =
+      p === "bark" && row?.link_origin
+        ? approvalLink(row.link_origin, adminPath, target)
+        : null;
+    if (await transfer(p, value, purpose, link)) status = "accepted";
   } catch {
     /* Upstream exceptions may contain credential-bearing URLs. */
   }
   await audit(db, p, purpose + ":" + status);
   return status;
 }
-export async function notifyPending(db, env) {
+export async function notifyPending(db, env, adminPath, target) {
   const { results } = await db
     .prepare(
-      "SELECT provider,sealed,legacy,enabled,rev FROM notification_channels",
+      "SELECT provider,sealed,legacy,enabled,rev,link_origin FROM notification_channels",
     )
     .all();
   await Promise.allSettled(
@@ -294,11 +308,13 @@ export async function notifyPending(db, env) {
         results.find((r) => r.provider === p),
         p,
         "pending",
+        adminPath,
+        target,
       ),
     ),
   );
 }
-export async function changeNotification(db, env, b) {
+export async function changeNotification(db, env, b, adminPath) {
   const p = b.provider;
   if (!providers.includes(p) || !Number.isSafeInteger(b.rev) || b.rev < 0)
     fail(400, "invalid notification channel");
@@ -307,7 +323,7 @@ export async function changeNotification(db, env, b) {
   if (b.rev !== state.rev) fail(409, "settings changed");
   if (b.op === "test") {
     if (!state.configured) fail(409, "channel is not configured");
-    const status = await deliver(db, env, old, p, "test");
+    const status = await deliver(db, env, old, p, "test", adminPath);
     if (status === "throttled") fail(429, "test cooldown", limits.test);
     return { status };
   }
@@ -343,18 +359,29 @@ export async function changeNotification(db, env, b) {
   }
   const enabled = !clear && b.enabled;
   if (enabled && !sealed && !legacy) fail(400, "credentials required");
-  const next = [sealed, Number(legacy), Number(enabled)];
+  // A link is explicitly configured by the authenticated owner, never
+  // inferred from the request Host or an agent's registration origin.
+  let linkOrigin = null;
+  if (p === "bark" && !clear) {
+    if (b.linkOrigin !== undefined && b.linkOrigin !== null) {
+      linkOrigin = canonicalApprovalOrigin(b.linkOrigin);
+      if (!linkOrigin) fail(400, "invalid approval link origin");
+    } else if (b.linkOrigin === undefined && b.credentials === undefined)
+      linkOrigin = old?.link_origin || null;
+  } else if (b.linkOrigin !== undefined && b.linkOrigin !== null)
+    fail(400, "approval link is Bark only");
+  const next = [sealed, Number(legacy), Number(enabled), linkOrigin];
   const stmt = old
     ? q(
         db,
-        "UPDATE notification_channels SET sealed=?,legacy=?,enabled=?,rev=rev+1 WHERE provider=? AND rev=?",
+        "UPDATE notification_channels SET sealed=?,legacy=?,enabled=?,link_origin=?,rev=rev+1 WHERE provider=? AND rev=?",
         ...next,
         p,
         b.rev,
       )
     : q(
         db,
-        "INSERT OR IGNORE INTO notification_channels(sealed,legacy,enabled,provider,rev) VALUES(?,?,?,?,1)",
+        "INSERT OR IGNORE INTO notification_channels(sealed,legacy,enabled,link_origin,provider,rev) VALUES(?,?,?,?,?,1)",
         ...next,
         p,
       );
@@ -372,7 +399,14 @@ export async function changeNotification(db, env, b) {
   return {
     channel: await publicChannel(
       p,
-      { provider: p, sealed, legacy, enabled, rev: b.rev + 1 },
+      {
+        provider: p,
+        sealed,
+        legacy,
+        enabled,
+        link_origin: linkOrigin,
+        rev: b.rev + 1,
+      },
       env,
       db,
     ),

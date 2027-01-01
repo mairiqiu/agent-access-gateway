@@ -285,6 +285,7 @@ test("legacy Bark is one configurable channel; disabling or clearing it never si
       enabled: true,
       source: "worker",
       barkMode: "official",
+      linkOrigin: null,
       rev: 0,
     });
     assert.deepEqual(await (await mutate(0, "test")).json(), {
@@ -579,6 +580,215 @@ test("self-hosted Bark: the owner chooses the destination; test and pending send
       200,
     );
     assert.equal((await settings()).barkMode, "official");
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("explicit Bark approval link identifies only the pending record, custom path, no data or implicit permission", async () => {
+  const calls = [];
+  const { mf, db, owner, guest } = await fixture(null, async (req) => {
+    calls.push({
+      host: new URL(req.url).hostname,
+      data: JSON.parse(await req.text()),
+    });
+    return json({ code: 200 });
+  });
+  try {
+    const key = random(),
+      code = random(),
+      canonical = "https://gateway.owner-fixture.dev";
+    const body = {
+      provider: "bark",
+      op: "save",
+      rev: 0,
+      enabled: true,
+      barkMode: "custom",
+      credentials: { key, server: "https://bark.owner-fixture.dev" },
+    };
+    for (const bad of [
+      "http://gateway.owner-fixture.dev",
+      "https://127.0.0.1",
+      "https://evil.local",
+      "https://evil.example/redirect",
+      "https://user@evil.example",
+      "https://gateway.owner-fixture.dev?next=https://evil.example",
+      "https://evil.example#grant=anything",
+    ]) {
+      assert.equal(
+        (await owner(path, { ...body, linkOrigin: bad })).status,
+        400,
+      );
+    }
+    assert.equal(
+      (
+        await owner(
+          path,
+          { ...body, linkOrigin: canonical },
+          { "X-AAG-CSRF": "" },
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await guest(path, { ...body, linkOrigin: canonical })).status,
+      401,
+    );
+    assert.equal(
+      (await owner(path, { ...body, linkOrigin: canonical })).status,
+      200,
+    );
+    assert.equal(calls.length, 0);
+    assert.equal(
+      (await owner("/admin/pair-settings", { enabled: true, code })).status,
+      200,
+    );
+    const bytes = randomBytes(32);
+    bytes.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000)), 0);
+    const proof = bytes.toString("base64url");
+    const p = await guest("/api/pair/request", {
+      device: "fixture-pair-device",
+      os: "linux",
+      arch: "amd64",
+      code,
+      proof,
+    });
+    assert.equal(p.status, 201);
+    const pair = await p.json();
+    await wait(() => calls.length === 1);
+    const focus = (kind, id) => "/admin/focus?kind=" + kind + "&id=" + id;
+    assert.equal(calls[0].data.url, canonical + P + "#pair=" + pair.id);
+    assert.equal(calls[0].host, "bark.owner-fixture.dev");
+    for (const s of [code, proof, "fixture-pair-device", O])
+      assert(!JSON.stringify(calls[0]).includes(s));
+    assert.equal((await guest(focus("pair", pair.id))).status, 401);
+    assert.equal((await owner(focus("pair", pair.id))).status, 200);
+    assert.equal(
+      (await (await owner(focus("pair", pair.id))).json()).record.state,
+      "pending",
+    );
+    assert.equal((await owner("/admin/focus?kind=pair&id=bad")).status, 400);
+    assert.equal(
+      (await owner("/admin/focus?kind=pair&id=" + pair.id + "&kind=grant"))
+        .status,
+      400,
+    );
+    assert.equal((await owner(focus("pair", pair.id), {})).status, 404);
+    const pending = await (await owner("/admin/state?pairView=pending")).json();
+    assert(pending.pairs.some((x) => x.id === pair.id));
+    assert(
+      !(await (await owner("/admin/state?pairView=trusted")).json()).pairs.some(
+        (x) => x.id === pair.id,
+      ),
+    );
+    assert.equal(
+      (await owner("/admin/pair-decision", { id: pair.id, decision: "allow" }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await (await owner(focus("pair", pair.id))).json()).record,
+      null,
+    );
+    assert(
+      (await (await owner("/admin/state?pairView=trusted")).json()).pairs.some(
+        (x) => x.id === pair.id,
+      ),
+    );
+    assert(
+      !(await (await owner("/admin/state?pairView=pending")).json()).pairs.some(
+        (x) => x.id === pair.id,
+      ),
+    );
+    await db
+      .prepare("DELETE FROM notification_throttles WHERE purpose='pending'")
+      .run();
+    const a = await setupActor(db, owner, guest);
+    const g = await guest("/api/request", a.payload);
+    assert.equal(g.status, 201);
+    const grant = await g.json();
+    await wait(() => calls.length === 2);
+    assert.equal(calls[1].data.url, canonical + P + "#grant=" + grant.id);
+    for (const s of [
+      a.credential,
+      a.payload.signature,
+      a.payload.id,
+      "fixture-agent",
+      "fixture-nas",
+      O,
+    ])
+      assert(!JSON.stringify(calls[1]).includes(s));
+    assert.equal((await guest(focus("grant", grant.id))).status, 401);
+    assert.equal(
+      (await (await owner(focus("grant", grant.id))).json()).record.state,
+      "pending",
+    );
+    assert.equal(
+      (await owner("/admin/decision", { id: grant.id, decision: "deny" }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await (await owner(focus("grant", grant.id))).json()).record,
+      null,
+    );
+    // Toggle off without replacing credentials, then test must not expose path.
+    assert.equal(
+      (
+        await owner(path, {
+          provider: "bark",
+          op: "save",
+          rev: 1,
+          enabled: true,
+          linkOrigin: null,
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await owner(path, { provider: "bark", op: "test", rev: 2 })).status,
+      200,
+    );
+    assert.equal(calls[2].data.url, undefined);
+    assert.equal(calls[2].data.device_key, key);
+    assert(!JSON.stringify(await (await owner(path)).json()).includes(key));
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("approval link migration preserves existing channel and notification key, starts opted out", async () => {
+  const mf = emulator(random());
+  try {
+    const db = await mf.getD1Database("DB");
+    await migrate(db, (name) => !name.startsWith("0006"));
+    await db
+      .prepare(
+        "INSERT INTO notification_channels(provider,sealed,legacy,enabled,rev) VALUES('bark','old-ciphertext',0,1,8)",
+      )
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO notification_key(id,material) VALUES(1,'existing-test-key')",
+      )
+      .run();
+    await migrate(db, (name) => name.startsWith("0006"));
+    assert.deepEqual(
+      await db.prepare("SELECT * FROM notification_channels").first(),
+      {
+        provider: "bark",
+        sealed: "old-ciphertext",
+        legacy: 0,
+        enabled: 1,
+        rev: 8,
+        link_origin: null,
+      },
+    );
+    assert.equal(
+      (await db.prepare("SELECT material FROM notification_key").first())
+        .material,
+      "existing-test-key",
+    );
   } finally {
     await mf.dispose();
   }

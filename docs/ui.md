@@ -40,3 +40,5 @@ AAG_E2E_BIN="$PWD/bin/aag-fixture" npm run test:browser
 ## 隔离云端验收（可选）
 
 独立工作流只在 `feature/ui-preview` 分支一次单文件请求 `.preview/request.json`（`{"purpose":"isolated-ui-acceptance"}`）时启用。先通过本地测试，随后使用已配置的 Cloudflare 账户部署凭据创建 `agent-access-gateway-preview-<run>-<attempt>` 的独立 Worker 和 D1，检查真实绑定，使用 runner 私有随机密码做 HTTPS Chromium 验收。整个流程没有生产 D1 ID、生产登录密码、主线部署或公开发布；实际 HTTPS Chromium 也会使用触屏和桌面尺寸测试公开游戏、攻击、连击、掉落、波次、暂停及不透明来源权限边界。测试结束核实删除仅本次创建的预览资源。失败时 always 清理步骤重试，不会自动推广到生产。仅在所有者明确批准这次独立预览部署后才提交请求。
+
+设备管理顶部拆为「待审批」和「已信任」两个标签。匹配码在两标签共用，待审批与已信任等待登记独立分页；已登记设备另有分页。近期已完成/拒绝/过期的设备申请折叠在待审批页，完整记录仍可从审计查看。自动刷新不会改变当前标签。打开合法 Bark 通知链接后，登录完成再定位待审设备或具体操作请求；无需凭证的 URL 不提供任何批准能力，过期或已处理链接不打开审批弹框。

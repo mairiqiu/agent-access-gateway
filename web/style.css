@@ -816,3 +816,19 @@ code {
 .notify-actions .n-button {
   min-height: 42px;
 }
+
+.device-tabs {
+  min-width: 0;
+}
+.device-tab-panel {
+  min-width: 0;
+}
+.device-tab-panel > .section-card + .section-card {
+  margin-top: 12px;
+}
+.notification-focus {
+  outline: 2px solid var(--primary, #18a058);
+  outline-offset: -2px;
+  border-radius: 10px;
+  scroll-margin: 20px;
+}

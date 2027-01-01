@@ -475,6 +475,10 @@ for (const consolePath of previewRequested
           await id(page, "bark-server").fill("https://bark.owner-fixture.dev");
           await id(page, "notify-key").fill(saved);
           await id(page, "notify-enabled").click();
+          await id(page, "bark-approval-link").click();
+          await id(page, "bark-link-origin").fill(
+            "https://gateway.owner-fixture.dev",
+          );
           assert.equal(
             (
               await responseTo(page, "/admin/notifications", () =>
@@ -497,6 +501,10 @@ for (const consolePath of previewRequested
           assert.equal(notificationCalls.length, 1);
           assert.equal(notificationCalls[0].host, "bark.owner-fixture.dev");
           assert.equal(JSON.parse(notificationCalls[0].body).device_key, saved);
+          assert.equal(
+            JSON.parse(notificationCalls[0].body).url,
+            "https://gateway.owner-fixture.dev" + consolePath,
+          );
         }
         // Register an ephemeral OpenSSH identity from this fixture only.
         const key = path.join(dir, "fixture-key");
@@ -595,6 +603,9 @@ for (const consolePath of previewRequested
           false,
         );
         async function addDevice(name, allow = true) {
+          await id(page, "device-tab-pending").click();
+          await visible(id(page, "device-pending-list"));
+          await hidden(id(page, "device-capacity"));
           for (const control of [
             "device-cli-help",
             "device-command-name",
@@ -622,10 +633,15 @@ for (const consolePath of previewRequested
           await assert.rejects(readFile(env.AAG_FIXTURE_CONFIG, "utf8"), {
             code: "ENOENT",
           });
-          await id(page, "refresh").click();
+          await page.goto(origin + consolePath + "#pair=" + pair);
+          await visible(id(page, "approval-link-notice"));
           const row = id(page, "device-pair-" + pair);
           await visible(row);
           assert((await row.innerText()).includes("SHA256:" + pair));
+          assert(
+            (await row.getAttribute("class")).includes("notification-focus"),
+          );
+          await hidden(id(page, "confirm-action"));
           await row.getByTestId(allow ? "pair-allow" : "pair-deny").click();
           await visible(id(page, "confirm-action"));
           assert(
@@ -658,8 +674,12 @@ for (const consolePath of previewRequested
           );
           assert.match(data.credential, /^[A-Za-z0-9_-]{43}$/);
           assert.notEqual(data.credential, joinCode);
+          await id(page, "device-tab-trusted").click();
+          await visible(id(page, "device-" + name));
+          await hidden(id(page, "device-pending-list"));
           await id(page, "refresh").click();
           await visible(id(page, "device-" + name));
+          await hidden(id(page, "device-pending-list"));
           return env;
         }
         const env = await addDevice("demo-vps");
@@ -690,6 +710,46 @@ for (const consolePath of previewRequested
         };
         const firstGrant = await request("demo-vps");
         const secondGrant = await request("demo-nas");
+        // A cold deep-link must present the real login first, fetch no
+        // protected focus metadata and never trigger a mutation until clicked.
+        const fresh = await chrome.newContext({
+          viewport: { width: 390, height: 844 },
+          locale: "zh-CN",
+          hasTouch: true,
+        });
+        try {
+          const linkPage = await fresh.newPage(),
+            watched = [];
+          linkPage.on("request", (r) =>
+            watched.push([new URL(r.url()).pathname, r.method()]),
+          );
+          await linkPage.goto(
+            origin + consolePath + "#grant=" + firstGrant.slice(6),
+          );
+          await visible(id(linkPage, "login-password"));
+          await hidden(id(linkPage, firstGrant));
+          assert(!watched.some(([p]) => p.endsWith("/admin/focus")));
+          await id(linkPage, "login-password").fill(password);
+          await id(linkPage, "login-submit").click();
+          await visible(id(linkPage, firstGrant));
+          await visible(id(linkPage, "approval-link-notice"));
+          assert(
+            (await id(linkPage, firstGrant).getAttribute("class")).includes(
+              "notification-focus",
+            ),
+          );
+          await hidden(id(linkPage, "confirm-action"));
+          assert(
+            !watched.some(
+              ([p, m]) => p.endsWith("/admin/decision") && m === "POST",
+            ),
+          );
+          await linkPage.goto(origin + consolePath + "#grant=bad%2Fabsolute");
+          await hidden(id(linkPage, "approval-link-notice"));
+          await hidden(id(linkPage, "confirm-action"));
+        } finally {
+          await fresh.close();
+        }
         await nav(page, "approvals");
         await id(page, "refresh").click();
         await visible(id(page, firstGrant));
@@ -884,6 +944,8 @@ for (const consolePath of previewRequested
           ],
         ]) {
           await nav(page, section, true);
+          if (section === "devices")
+            await id(page, "device-tab-trusted").click();
           for (const enabled of [0, 1]) {
             await visible(id(page, row));
             await id(page, row).getByTestId(control).click();
@@ -913,6 +975,7 @@ for (const consolePath of previewRequested
           }
         }
         await nav(page, "devices", true);
+        await id(page, "device-tab-trusted").click();
         const disabledRow = id(page, "device-demo-nas");
         await disabledRow.getByTestId("device-toggle").click();
         await visible(id(page, "confirm-action"));
@@ -939,6 +1002,10 @@ for (const consolePath of previewRequested
         // On a narrow viewport, creating an unsaved draft must not rotate the
         // existing code or change the approved devices.
         await page.setViewportSize({ width: 320, height: 720 });
+        for (const t of ["device-tab-pending", "device-tab-trusted"]) {
+          const box = await id(page, t).boundingBox();
+          assert(box && box.x >= 0 && box.x + box.width <= 321);
+        }
         await id(page, "pair-settings").click();
         const beforeMobile = pairWrites();
         await id(page, "pair-generate").click();
