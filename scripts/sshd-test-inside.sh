@@ -9,6 +9,33 @@ step(){ stage=$1; echo "TEST: $stage"; }
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 w=/run/aag-fixture; install -d "$w" /run/sshd /etc/ssh/sshd_config.d
 getent passwd agent >/dev/null && { echo 'unexpected preexisting identity'; exit 1; }
+# Docker --network none may omit the container's hostname from /etc/hosts.
+# sudo requires a resolvable local hostname; pin only this synthetic container
+# to loopback. Do NOT loosen the production installer's error-handling.
+step local-fixture-hostname
+[[ $(hostname) == aag-sshd-fixture ]]
+printf '\n127.0.0.1 aag-sshd-fixture\n' >> /etc/hosts
+getent hosts aag-sshd-fixture
+step sudo-list-fixture-preflight
+# Expose exact output/status from a wholly synthetic unprivileged identity before
+# testing installer rollback. Preserve stdout versus stderr to reveal warnings.
+useradd --system --user-group --no-create-home --home-dir /var/empty/aag-probe --expiredate 1970-01-02 --shell /usr/sbin/nologin --password '*' fixture-sudo-probe
+sudo_rc=0
+LC_ALL=C COLUMNS=4096 sudo -n -l -U fixture-sudo-probe >"$w/sudo.stdout" 2>"$w/sudo.stderr" || sudo_rc=$?
+python3 - "$sudo_rc" "$w" <<'SUDODIAG'
+import pathlib, sys
+w = pathlib.Path(sys.argv[2])
+out = (w/'sudo.stdout').read_bytes()
+err = (w/'sudo.stderr').read_bytes()
+print("synthetic sudo listing status:", sys.argv[1])
+print("synthetic sudo stdout:", repr(out))
+print("synthetic sudo stderr:", repr(err))
+SUDODIAG
+userdel fixture-sudo-probe
+[[ $sudo_rc == 0 || $sudo_rc == 1 ]]
+[[ ! -s $w/sudo.stderr ]]
+[[ $(cat "$w/sudo.stdout") == 'User fixture-sudo-probe is not allowed to run sudo on aag-sshd-fixture.' ]]
+
 # The only service-manager substitute (container lacks PID 1 systemd).
 # Reload is a real HUP sent to the disposable sshd, not a mock success.
 cat >/usr/sbin/systemctl <<'SYSTEMCTL'
