@@ -729,6 +729,16 @@ loop:
 			if e != nil || current.Status != "active" {
 				reason = errors.New("Hub lease refused/unreachable; execution stopped")
 				terminal = true
+				// At a known directory deadline an in-flight renewal can
+				// legitimately time out while the logical session stays valid.
+				// Stop the entire mount namespace; don't falsely report the
+				// session revoked or prevent a new signed, owner-approved lease.
+				// A signed/status refusal (as distinct from timeout) remains terminal.
+				var status *hub.HTTPError
+				if e != nil && !errors.As(e, &status) && !time.Now().Before(deadline) {
+					last, _, _ := l.snapshot()
+					terminal = expiredScope(last, time.Now(), removed)
+				}
 				break loop
 			}
 			if !sameGrants(first.Grants, current.Grants) {

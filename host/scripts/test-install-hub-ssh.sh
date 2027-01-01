@@ -13,7 +13,15 @@ installed=0
 hub_pid=
 sshd_pid=
 cleanup(){
+ rc=$?
  set +e
+ if test "$rc" != 0;then
+   echo "Fixture failed; bounded diagnostic stderr (no credentials):" >&2
+   for f in wait.err rw.err hold.err ttl-request.err ttl.err session.err outage.err sshd.log;do
+     if test -s "$tmp/$f";then printf -- '--- %s ---\n' "$f" >&2;tail -n 20 "$tmp/$f" >&2;fi
+   done
+   sudo journalctl -u aag-host.service -n 35 --no-pager >&2
+ fi
  if test -n "$sshd_pid"; then sudo kill "$sshd_pid" 2>/dev/null; wait "$sshd_pid" 2>/dev/null; fi
  if test -n "$hub_pid"; then kill "$hub_pid" 2>/dev/null;wait "$hub_pid" 2>/dev/null;fi
  if test "$installed" = 1;then sudo "$binary" uninstall --apply --purge-data;fi
@@ -194,7 +202,7 @@ echo 'PASS actual directory TTL expiry drained all old FD holders'
 ssh_ok "aag-resume $sid -- test \"\$(cat /workspace/own)\" = OWN; test ! -e $target/visible; echo SESSION_HOLD; while true; do sleep 1; done" > "$tmp/session.out" 2> "$tmp/session.err" &
 sp2=$!
 for _ in $(seq 1 80);do grep -q SESSION_HOLD "$tmp/session.out" && break;sleep .2;done
-grep -q SESSION_HOLD "$tmp/session.out"
+grep -q SESSION_HOLD "$tmp/session.out" || { cat "$tmp/session.err";exit 1; }
 owner POST "sessions/$sid/revoke" '{}' >/dev/null
 if wait "$sp2";then echo 'FAIL revoked session continued';exit 1;fi
 watch_outcome "$sid" stopped sessions
