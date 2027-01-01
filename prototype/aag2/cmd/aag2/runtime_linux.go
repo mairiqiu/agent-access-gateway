@@ -44,12 +44,27 @@ func fixtureDir(p string) error {
 	if e != nil {
 		return e
 	}
-	if !st.IsDir() || st.Mode().Perm() != 0700 || st.Sys().(*syscall.Stat_t).Uid != 0 {
-		return errors.New("fixture must be a root-owned private directory")
+	if !st.IsDir() || st.Mode().Perm() != 0710 || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Sys().(*syscall.Stat_t).Gid != mappedRoot {
+		return errors.New("fixture must be root-owned, only mapped runtime root may traverse")
 	}
 	return nil
 }
 func mkdir(p string, m os.FileMode) error { return os.Mkdir(p, m) }
+
+// Group execute only for the mapped runtime root (not the guest user); all
+// metadata and private state remain root-owned and non-readable to this group.
+func traverseDir(p string) error {
+	if e := os.Chown(p, 0, mappedRoot); e != nil {
+		return e
+	}
+	return os.Chmod(p, 0710)
+}
+func mkdirTraverse(p string) error {
+	if e := mkdir(p, 0700); e != nil {
+		return e
+	}
+	return traverseDir(p)
+}
 func put(p string, b []byte, m os.FileMode) error {
 	f, e := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, m)
 	if e != nil {
@@ -99,7 +114,14 @@ func baseRootfs(p string) error {
 			return e
 		}
 	}
-	return nil
+	// Rootfs is owned by root in the guest mapping, not by host uid zero,
+	// which is unmapped in the inner user namespace.
+	return filepath.Walk(p, func(path string, info os.FileInfo, e error) error {
+		if e != nil {
+			return e
+		}
+		return os.Lchown(path, mappedRoot, mappedRoot)
+	})
 }
 func openDirBeneath(base, relative string) (int, error) {
 	if !core.ValidRelative(relative) {
@@ -304,7 +326,7 @@ func runSession(c sessionConfig, check core.Checker) (ret error) {
 	}
 	sessionDir := filepath.Join(c.Fixture, "session-"+c.Lease.ID)
 	// The parent created a unique, private session directory and config.
-	if s, e := os.Lstat(sessionDir); e != nil || !s.IsDir() || s.Mode().Perm() != 0700 {
+	if s, e := os.Lstat(sessionDir); e != nil || !s.IsDir() || s.Mode().Perm() != 0710 || s.Sys().(*syscall.Stat_t).Uid != 0 || s.Sys().(*syscall.Stat_t).Gid != mappedRoot {
 		return errors.New("invalid session directory")
 	}
 	workspace := filepath.Join(c.Fixture, "workspaces", c.Lease.Workspace)
@@ -326,7 +348,7 @@ func runSession(c sessionConfig, check core.Checker) (ret error) {
 	stage := ""
 	if c.Lease.Mode != core.NoDirectory {
 		stage = filepath.Join(sessionDir, "stage")
-		if e = mkdir(stage, 0700); e != nil {
+		if e = mkdirTraverse(stage); e != nil {
 			return e
 		}
 		if e = sealSource(filepath.Join(c.Fixture, "approved"), c.Lease.Directory, stage, c.Lease.Mode == core.ReadOnly); e != nil {

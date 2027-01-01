@@ -249,7 +249,7 @@ func emergencyCheck(id string) error {
 }
 func runCase(fixture string, controller *fixtureController, label string, l core.Lease, script string, expect string, trigger func()) error {
 	s := filepath.Join(fixture, "session-"+l.ID)
-	if e := mkdir(s, 0700); e != nil {
+	if e := mkdirTraverse(s); e != nil {
 		return e
 	}
 	c := sessionConfig{fixture, l, controller.server.URL, controller.pub, controller.ca, []string{"/bin/sh", "-ceu", script}}
@@ -306,7 +306,7 @@ func prepareDir(path string, uid int, mode os.FileMode) error {
 	if e := mkdir(path, mode); e != nil {
 		return e
 	}
-	return os.Chown(path, uid, uid)
+	return os.Chown(path, uid, mappedRoot)
 }
 func submountFixture(root string) error {
 	if e := fixtureDir(root); e != nil {
@@ -359,6 +359,9 @@ func demo() (ret error) {
 	if e != nil {
 		return e
 	}
+	if e = traverseDir(f); e != nil {
+		return e
+	}
 	if e = fixtureDir(f); e != nil {
 		return e
 	}
@@ -372,18 +375,21 @@ func demo() (ret error) {
 			fmt.Fprintln(os.Stderr, "Fixture retained after failure; use disposable VM teardown.")
 		}
 	}()
-	for _, d := range []string{"approved", "workspaces", "host-only"} {
+	for _, d := range []string{"approved", "host-only"} {
 		if e = mkdir(filepath.Join(f, d), 0700); e != nil {
 			return e
 		}
 	}
+	if e = mkdirTraverse(filepath.Join(f, "workspaces")); e != nil {
+		return e
+	}
 	if e = prepareDir(filepath.Join(f, "approved", "docs"), mappedAgent, 0755); e != nil {
 		return e
 	}
-	if e = prepareDir(filepath.Join(f, "workspaces", "alpha"), mappedAgent, 0700); e != nil {
+	if e = prepareDir(filepath.Join(f, "workspaces", "alpha"), mappedAgent, 0750); e != nil {
 		return e
 	}
-	if e = prepareDir(filepath.Join(f, "workspaces", "beta"), mappedAgent, 0700); e != nil {
+	if e = prepareDir(filepath.Join(f, "workspaces", "beta"), mappedAgent, 0750); e != nil {
 		return e
 	}
 	if e = mkdir(filepath.Join(f, "approved", "docs", "nested"), 0755); e != nil {
