@@ -74,6 +74,39 @@ export function previewOrigin(output, name) {
   return unique[0];
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+// Storage API success is not a data-plane readiness signal: a new workers.dev
+// hostname may still serve its initial 404. Probe only the exact disposable
+// origin with no cookies/credentials before launching the browser checks.
+export async function waitForPreview(origin, name, get = fetch, sleep = delay) {
+  if (previewOrigin(origin, name) !== origin)
+    throw Error("invalid readiness target");
+  let status = "network";
+  for (let attempt = 0; attempt < 26; attempt++) {
+    try {
+      const r = await get(origin + "/console/auth/status", {
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(4000),
+      });
+      status = String(r.status);
+      if (r.ok && r.headers.get("content-type")?.includes("application/json")) {
+        const result = await r.json();
+        if (result.configured === true && result.authenticated === false)
+          return;
+      } else {
+        await r.body?.cancel();
+      }
+    } catch {
+      status = "network";
+    }
+    if (attempt < 25) await sleep(3000);
+  }
+  throw Error(
+    "dedicated HTTPS preview did not become ready (last status: " +
+      status +
+      ")",
+  );
+}
 async function boundedAbsent(check, label) {
   for (let i = 0; i < 6; i++) {
     if (!(await check())) {
@@ -350,6 +383,7 @@ function createController(env) {
       s.origin = origin;
       save(s);
       console.log("Isolated HTTPS Worker deployed: " + origin);
+      await waitForPreview(origin, name);
       const browserEnv = {
         ...env,
         AAG_PREVIEW_ORIGIN: origin,

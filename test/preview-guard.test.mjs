@@ -5,6 +5,7 @@ import {
   previewName,
   dedicatedConfig,
   previewOrigin,
+  waitForPreview,
 } from "../scripts/cloud-ui-preview.mjs";
 const before = "a".repeat(40),
   after = "b".repeat(40);
@@ -79,5 +80,41 @@ test("preview config is dedicated and cannot inherit production domains or datab
   assert.equal(previewOrigin("Uploaded\n  " + url + "\n", name), url);
   assert.throws(() =>
     previewOrigin("https://agent-access-gateway.example.workers.dev", name),
+  );
+});
+
+test("isolated browser acceptance waits for correct HTTPS Worker before any authenticated request", async () => {
+  const origin = "https://" + name + ".example.workers.dev";
+  const statuses = [404, 200];
+  const seen = [];
+  await waitForPreview(
+    origin,
+    name,
+    async (url, opt) => {
+      assert.equal(url, origin + "/console/auth/status");
+      assert.equal(opt.redirect, "error");
+      assert.equal(opt.headers, undefined);
+      seen.push(url);
+      const status = statuses.shift();
+      return status === 404
+        ? new Response(null, { status })
+        : Response.json({ configured: true, authenticated: false });
+    },
+    async () => {},
+  );
+  assert.equal(seen.length, 2);
+  await assert.rejects(
+    waitForPreview("https://production.example.org", name, () =>
+      assert.fail("no network"),
+    ),
+  );
+  await assert.rejects(
+    waitForPreview(
+      origin,
+      name,
+      () => Response.json({ configured: false, authenticated: false }),
+      async () => {},
+    ),
+    /did not become ready/,
   );
 });
