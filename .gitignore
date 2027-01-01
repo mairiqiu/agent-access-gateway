@@ -11,3 +11,10 @@ coverage/
 *.key
 device.json
 wrangler.deploy.json
+
+# Generated, self-hosted Vue/Naive UI build artifacts
+/.ui-build/
+/worker/ui.generated.mjs
+/test-results/
+
+/.preview-wrangler-*.json

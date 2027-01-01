@@ -1,0 +1,565 @@
+// Opt-in browser test: real Chromium, local workerd/D1, real Go fixture CLI.
+// Build UI and dedicated fixture binary before running this script.
+// AAG_PLAYWRIGHT_MODULE=/absolute/path/to/playwright-core/index.mjs (optional)
+// AAG_BROWSER=/absolute/path/to/chromium AAG_E2E_BIN=./bin/aag-fixture
+// AAG_SCREENSHOTS=/outside/repository/screenshots is optional. Only synthetic,
+// non-secret pages are captured. Local fixture resources are never deployed.
+// Explicit preview mode ONLY: AAG_PREVIEW_ORIGIN=https://agent-access-gateway-preview-<run>-<attempt>.<account>.workers.dev
+// AAG_PREVIEW_PASSWORD_FILE=/absolute/private/temporary/file (mode 0600).
+// The endpoint must be a dedicated disposable Worker and isolated D1. This
+// script will mutate the preview via normal UI/CLI operations, never deploy it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, mkdir, open, readFile, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
+import { emulator, migrate } from "./fixture.mjs";
+
+const binary = process.env.AAG_E2E_BIN;
+const browserBinary = process.env.AAG_BROWSER;
+const rawPreviewOrigin = process.env.AAG_PREVIEW_ORIGIN;
+const previewPasswordFile = process.env.AAG_PREVIEW_PASSWORD_FILE;
+const previewRequested =
+  rawPreviewOrigin !== undefined || previewPasswordFile !== undefined;
+// Do not retain diagnostic screenshots from an external preview. Local-only
+// synthetic screenshots remain available.
+const screenshotDir = previewRequested
+  ? undefined
+  : process.env.AAG_SCREENSHOTS;
+function checkedPreviewOrigin(raw) {
+  if (
+    typeof raw !== "string" ||
+    !/^https:\/\/agent-access-gateway-preview-[0-9]+-[0-9]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(
+      raw,
+    )
+  ) {
+    throw Error(
+      "preview requires an exact dedicated HTTPS Workers preview origin",
+    );
+  }
+  const url = new URL(raw);
+  if (
+    url.origin !== raw.replace(/\/$/, "") ||
+    url.username ||
+    url.password ||
+    url.port ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/"
+  )
+    throw Error("invalid preview origin");
+  return url.origin;
+}
+async function readPreviewPassword(file) {
+  if (
+    !file ||
+    !path.isAbsolute(file) ||
+    constants.O_NOFOLLOW === undefined ||
+    typeof process.getuid !== "function"
+  )
+    throw Error(
+      "preview password requires a private absolute file on the Linux runner",
+    );
+  const f = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = await f.stat();
+    if (
+      !st.isFile() ||
+      st.uid !== process.getuid() ||
+      (st.mode & 0o077) !== 0 ||
+      st.size < 16 ||
+      st.size > 512
+    )
+      throw Error("unsafe preview password file");
+    const raw = await f.readFile({ encoding: "utf8" });
+    const password = raw.replace(/\r?\n$/, "");
+    if (
+      password.length < 16 ||
+      password.length > 128 ||
+      Buffer.byteLength(password) > 256 ||
+      /[\r\n\0]/.test(password)
+    )
+      throw Error("invalid disposable preview password");
+    return password;
+  } finally {
+    await f.close();
+  }
+}
+test("preview target guard rejects arbitrary, production and malformed origins without networking", () => {
+  const good = "https://agent-access-gateway-preview-123-1.example.workers.dev";
+  assert.equal(checkedPreviewOrigin(good), good);
+  assert.equal(checkedPreviewOrigin(good + "/"), good);
+  for (const bad of [
+    null,
+    "",
+    "https://agent-access-gateway.example.workers.dev",
+    "https://example.org",
+    "http://agent-access-gateway-preview-123-1.example.workers.dev",
+    "https://agent-access-gateway-preview.example.workers.dev",
+    good + ":443",
+    good + "/unexpected",
+    good + "?x=1",
+    good + "#x",
+    good + ".example",
+    "https://a@" + good.slice(8),
+    "https://agent-access-gateway-preview-123-1.a.b.workers.dev",
+    good + "\n",
+    "https://127.0.0.1:8787",
+  ])
+    assert.throws(() => checkedPreviewOrigin(bad));
+});
+
+const secret = () => randomBytes(32).toString("base64url");
+const timeout = 12000;
+
+function run(prog, args, env = {}, input = "") {
+  return new Promise((resolve, reject) => {
+    const p = spawn(prog, args, {
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 20000,
+    });
+    let out = "";
+    let err = "";
+    p.stdout.on("data", (v) => (out += v));
+    p.stderr.on("data", (v) => (err += v));
+    p.stdin.on("error", () => {});
+    p.on("error", reject);
+    p.on("close", (code) => resolve({ code, out, err }));
+    p.stdin.end(input);
+  });
+}
+const ok = async (cmd) => {
+  const r = await cmd;
+  assert.equal(r.code, 0, r.err);
+  return r.out;
+};
+const id = (p, name) => p.getByTestId(name);
+async function visible(locator) {
+  await locator.waitFor({ state: "visible", timeout });
+}
+async function hidden(locator) {
+  await locator.waitFor({ state: "hidden", timeout });
+}
+async function responseTo(page, route, action) {
+  const wait = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === route && r.request().method() === "POST",
+    { timeout },
+  );
+  await action();
+  return wait;
+}
+async function nav(page, name, mobile = false) {
+  const item = id(page, (mobile ? "mobile-nav-" : "nav-") + name);
+  await visible(item);
+  await item.click();
+}
+async function snap(page, file) {
+  if (!screenshotDir) return;
+  const resolved = path.resolve(screenshotDir);
+  assert(
+    !resolved.startsWith(process.cwd() + path.sep) &&
+      resolved !== process.cwd(),
+    "keep browser screenshots outside source tree",
+  );
+  // Never capture a page displaying a plaintext password or a live enrollment token.
+  assert(!(await id(page, "enrollment-code").isVisible()));
+  const pw = id(page, "login-password");
+  if (await pw.isVisible())
+    assert.equal(
+      await pw.inputValue(),
+      "",
+      "password must not appear in screenshots",
+    );
+  await mkdir(resolved, { recursive: true });
+  await page.screenshot({
+    path: path.join(resolved, file),
+    fullPage: false,
+    animations: "disabled",
+  });
+}
+
+test(
+  "actual browser: password and device enrollment, signed SSH approval/revoke/deny, audit, responsive UI and logout",
+  { timeout: 180000 },
+  async () => {
+    assert(binary, "set AAG_E2E_BIN to an aagfixture build");
+
+    if (previewRequested && (!rawPreviewOrigin || !previewPasswordFile))
+      throw Error("preview needs both origin and password file");
+    const previewOrigin = previewRequested
+      ? checkedPreviewOrigin(rawPreviewOrigin)
+      : null;
+    const password = previewOrigin
+      ? await readPreviewPassword(previewPasswordFile)
+      : secret();
+    const module = process.env.AAG_PLAYWRIGHT_MODULE
+      ? await import(
+          pathToFileURL(path.resolve(process.env.AAG_PLAYWRIGHT_MODULE)).href
+        )
+      : await import("playwright-core");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "aag-ui-e2e-"));
+    let chrome, mf, context, db;
+    const calls = [],
+      errors = [],
+      external = [];
+    try {
+      let origin = previewOrigin;
+      if (!origin) {
+        mf = emulator(password);
+        origin = (await mf.ready).origin;
+        assert.equal(new URL(origin).hostname, "127.0.0.1");
+        db = await mf.getD1Database("DB");
+        await migrate(db);
+      }
+      chrome = await module.chromium.launch({
+        ...(browserBinary ? { executablePath: browserBinary } : {}),
+        headless: true,
+        args: [
+          "--no-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-background-networking",
+          "--no-proxy-server",
+        ],
+      });
+      context = await chrome.newContext({
+        viewport: { width: 1440, height: 980 },
+        locale: "zh-CN",
+        timezoneId: "Asia/Shanghai",
+        deviceScaleFactor: 1,
+      });
+      await context.route("**/*", (route) => {
+        const u = new URL(route.request().url());
+        if (
+          u.origin === origin ||
+          u.protocol === "data:" ||
+          u.protocol === "blob:"
+        )
+          return route.continue();
+        external.push(u.origin);
+        return route.abort();
+      });
+      const page = await context.newPage();
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (msg) => {
+        if (
+          msg.type() === "error" &&
+          /Content Security Policy|Refused to|Uncaught/i.test(msg.text())
+        )
+          errors.push(msg.text().slice(0, 250));
+      });
+      page.on("response", (r) => {
+        if (new URL(r.url()).origin === origin)
+          calls.push([new URL(r.url()).pathname, r.status()]);
+      });
+      await page.goto(origin + "/", { waitUntil: "networkidle" });
+      await visible(id(page, "login-password"));
+      await hidden(id(page, "nav-approvals"));
+      await snap(page, "login-desktop.png");
+      const login = async (pw) =>
+        responseTo(page, "/auth/login", async () => {
+          await id(page, "login-password").fill(pw);
+          await id(page, "login-submit").click();
+        });
+      assert.equal((await login(secret())).status(), 401);
+      await visible(id(page, "login-note"));
+      await visible(id(page, "login-password"));
+      assert.equal((await login(password)).status(), 200);
+      await visible(id(page, "nav-approvals"));
+      await hidden(id(page, "login-password"));
+      const browserSession = (await context.cookies()).find(
+        (x) => x.name === "__Host-aag",
+      );
+      assert(
+        browserSession?.secure &&
+          browserSession?.httpOnly &&
+          browserSession.sameSite === "Strict",
+        "browser must accept protected cookie",
+      );
+      assert.equal(
+        await page.evaluate(() => document.cookie.includes("__Host-aag")),
+        false,
+      );
+      assert.equal(
+        await page.evaluate(
+          (pw) =>
+            [
+              ...Object.values(localStorage),
+              ...Object.values(sessionStorage),
+            ].some((s) => s.includes(pw)),
+          password,
+        ),
+        false,
+      );
+      // Register an ephemeral OpenSSH identity from this fixture only.
+      const key = path.join(dir, "fixture-key");
+      await ok(run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]));
+      const pub = (await readFile(key + ".pub", "utf8")).trim();
+      const wire = pub.split(" ")[1];
+      await nav(page, "agents");
+      await id(page, "agent-add").click();
+      await id(page, "agent-id").fill("demo-agent");
+      await id(page, "agent-public-key").fill(pub);
+      assert.equal(
+        (
+          await responseTo(page, "/admin/agent", () =>
+            id(page, "agent-save").click(),
+          )
+        ).status(),
+        201,
+      );
+      await visible(id(page, "agent-demo-agent"));
+      await nav(page, "devices");
+      async function addDevice(name) {
+        await id(page, "device-add").click();
+        await id(page, "device-id").fill(name);
+        const res = await responseTo(page, "/admin/device", () =>
+          id(page, "device-save").click(),
+        );
+        assert.equal(res.status(), 201);
+        const { token } = await res.json();
+        await visible(id(page, "enrollment-code"));
+        assert(
+          (await id(page, "enrollment-code").innerText()).includes(token),
+          "one-time enrollment shown to owner",
+        );
+        const env = { AAG_FIXTURE_CONFIG: path.join(dir, name + ".json") };
+        await ok(
+          run(
+            binary,
+            ["enroll", "--origin", origin, "--device", name],
+            env,
+            token + "\n",
+          ),
+        );
+        await id(page, "enrollment-close").click();
+        await hidden(id(page, "enrollment-code"));
+        await id(page, "refresh").click();
+        await visible(id(page, "device-" + name));
+        return env;
+      }
+      const env = await addDevice("demo-vps");
+      const second = await addDevice("demo-nas");
+      const lookup = (deviceEnv) =>
+        run(binary, ["lookup", "agent", "ssh-ed25519", wire], deviceEnv);
+      assert.notEqual((await lookup(env)).code, 0);
+      const request = async (name, action = "login") => {
+        const out = await ok(
+          run(binary, [
+            "request",
+            "--origin",
+            origin,
+            "--agent",
+            "demo-agent",
+            "--device",
+            name,
+            "--action",
+            action,
+            "--identity",
+            key,
+          ]),
+        );
+        const match = /^request ([a-f0-9]{64}): pending\s*$/.exec(out);
+        assert(match);
+        return "grant-" + match[1];
+      };
+      const firstGrant = await request("demo-vps");
+      const secondGrant = await request("demo-nas");
+      await nav(page, "approvals");
+      await id(page, "refresh").click();
+      await visible(id(page, firstGrant));
+      await visible(id(page, secondGrant));
+      await snap(page, "approval-desktop.png");
+      async function decision(grant, action) {
+        const row = id(page, grant);
+        await visible(row);
+        await row.getByTestId("grant-" + action).click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(
+          (
+            await responseTo(page, "/admin/decision", () =>
+              id(page, "confirm-action").click(),
+            )
+          ).status(),
+          200,
+        );
+        await hidden(id(page, "confirm-action"));
+      }
+      // Cancel once: opening a dialog must not itself change any permission.
+      await id(page, firstGrant).getByTestId("grant-allow").click();
+      await visible(id(page, "cancel-action"));
+      await id(page, "cancel-action").click();
+      assert.notEqual((await lookup(env)).code, 0);
+      await decision(firstGrant, "allow");
+      assert.equal((await lookup(env)).code, 0);
+      assert.notEqual((await lookup(second)).code, 0);
+      // Privileged demonstration is a separate typed approval, never SSH login
+      // authority by itself. Real signed request and browser confirmation lead
+      // to exactly one consume at the isolated D1-backed device endpoint.
+      const rootGrant = await request("demo-vps", "root-status");
+      await id(page, "refresh").click();
+      await visible(id(page, rootGrant));
+      assert((await id(page, rootGrant).innerText()).includes("单次特权验证"));
+      await decision(rootGrant, "allow");
+      const dcfg = JSON.parse(await readFile(env.AAG_FIXTURE_CONFIG, "utf8"));
+      const devicePost = (p, data) =>
+        fetch(origin + p, {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(timeout),
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + dcfg.credential,
+          },
+          body: JSON.stringify({ device: "demo-vps", ...data }),
+        });
+      const consumed = await devicePost("/api/consume", {
+        action: "root-status",
+      });
+      assert.equal(consumed.status, 200);
+      const { id: actionId } = await consumed.json();
+      assert.equal("grant-" + actionId, rootGrant);
+      assert.equal(
+        (await devicePost("/api/consume", { action: "root-status" })).status,
+        204,
+      );
+      assert.equal(
+        (await devicePost("/api/result", { id: actionId, success: true }))
+          .status,
+        200,
+      );
+      await id(page, "refresh").click();
+      await visible(id(page, rootGrant));
+      await id(page, rootGrant)
+        .getByText("已消耗", { exact: true })
+        .waitFor({ state: "visible", timeout });
+      await page.waitForFunction(
+        (name) =>
+          document
+            .querySelector('[data-testid="' + name + '"]')
+            ?.innerText.includes("· ok"),
+        rootGrant,
+        { timeout },
+      );
+      await decision(firstGrant, "revoke");
+      assert.notEqual((await lookup(env)).code, 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await nav(page, "approvals", true);
+      await visible(id(page, secondGrant));
+      await snap(page, "approval-mobile.png");
+      const mobileWidth = await page.evaluate(() => ({
+        viewport: innerWidth,
+        body: document.documentElement.scrollWidth,
+      }));
+      assert(
+        mobileWidth.body <= mobileWidth.viewport + 1,
+        "mobile view must not horizontally overflow",
+      );
+      await decision(secondGrant, "deny", true);
+      assert.notEqual((await lookup(second)).code, 0);
+      // Also exercise each manager's enable/disable confirmation on mobile,
+      // and verify the underlying database state as opposed to only the badge.
+      for (const [section, row, control, table, ident] of [
+        ["devices", "device-demo-nas", "device-toggle", "devices", "demo-nas"],
+        ["agents", "agent-demo-agent", "agent-toggle", "agents", "demo-agent"],
+      ]) {
+        await nav(page, section, true);
+        for (const enabled of [0, 1]) {
+          await visible(id(page, row));
+          await id(page, row).getByTestId(control).click();
+          await visible(id(page, "confirm-action"));
+          assert.equal(
+            (
+              await responseTo(page, "/admin/enable", () =>
+                id(page, "confirm-action").click(),
+              )
+            ).status(),
+            200,
+          );
+          await hidden(id(page, "confirm-action"));
+          await id(page, row)
+            .getByText(enabled ? "已启用" : "已停用", { exact: true })
+            .waitFor({ state: "visible", timeout });
+          if (db)
+            assert.equal(
+              (
+                await db
+                  .prepare("SELECT enabled FROM " + table + " WHERE id=?")
+                  .bind(ident)
+                  .first()
+              ).enabled,
+              enabled,
+            );
+        }
+      }
+      await nav(page, "audit", true);
+      await page.waitForFunction(
+        () =>
+          document.body.innerText.includes("revoked") ||
+          document.body.innerText.includes("撤销"),
+        {},
+        { timeout },
+      );
+      await snap(page, "audit-mobile.png");
+      await page.setViewportSize({ width: 1440, height: 980 });
+      await nav(page, "audit");
+      await snap(page, "audit-desktop.png");
+
+      assert.equal(
+        (
+          await responseTo(page, "/auth/logout", () =>
+            id(page, "logout").click(),
+          )
+        ).status(),
+        200,
+      );
+      await visible(id(page, "login-password"));
+      await hidden(id(page, "nav-approvals"));
+      // Wrong login remains locked, and real login endpoint eventually throttles.
+      let limited = false;
+      for (let i = 0; i < 10; i++) {
+        const r = await login(secret());
+        if (r.status() === 429) {
+          limited = true;
+          break;
+        }
+        assert.equal(r.status(), 401);
+        await visible(id(page, "login-note"));
+      }
+      assert(limited, "repeated invalid sign-in attempts must be throttled");
+      await visible(id(page, "login-note"));
+      assert(
+        !external.length,
+        "browser must not contact external addresses: " + external.join(","),
+      );
+      assert(!errors.length, "browser failures: " + errors.join("\n"));
+      console.log(
+        "UI E2E passed: real fixture password/cookie, CLI enrollment/approval/revoke/deny, owner audit, mobile no overflow, logout and throttling. " +
+          calls.length +
+          (previewOrigin
+            ? " disposable preview responses."
+            : " local responses."),
+      );
+    } catch (e) {
+      if (errors.length)
+        console.error("browser startup/errors:", errors.join("\n"));
+      if (external.length)
+        console.error("unexpected external origins:", external);
+      console.error(
+        "recent local responses:",
+        JSON.stringify(calls.slice(-14)),
+      );
+      throw e;
+    } finally {
+      await context?.close();
+      await chrome?.close();
+      await mf?.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);

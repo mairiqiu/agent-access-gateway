@@ -36,6 +36,10 @@ sequenceDiagram
 
 [CLI 参数与示例](CLI.md) · [协议与状态机](docs/protocol.md) · [Cloudflare 设置](docs/cloudflare.md) · [Linux 部署](docs/linux.md) · [边界](docs/security.md) · [实测与未验证项](docs/validation.md)
 
+### 管理台
+
+基于 Vue 3 与 Naive UI 的响应式管理台，桌面侧栏、移动端底部导航、审批确认、设备和 Agent 独立管理及审计。自托管构建，不依赖外部 CDN，不改变现有权限。[UI 架构、构建及浏览器验收](docs/ui.md)
+
 ### 从源码验证
 
 依赖：Node 24、`go.mod` 声明版本或更新的 Go、OpenSSH；完整 SSHD 验收另需 Docker。在仓库根运行：
@@ -47,6 +51,8 @@ go test ./... && go vet ./...
 mkdir -p bin
 go build -tags aagfixture -o bin/aag-fixture ./cmd/aag
 AAG_E2E_BIN="$PWD/bin/aag-fixture" node --test test/cli.e2e.mjs
+npx playwright-core install chromium
+AAG_E2E_BIN="$PWD/bin/aag-fixture" npm run test:browser
 CGO_ENABLED=0 go build -o bin/aag ./cmd/aag
 bash scripts/sshd-test-docker.sh "$PWD/bin/aag"
 ```

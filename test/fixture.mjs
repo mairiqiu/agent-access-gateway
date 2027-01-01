@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
 export function options(password, extra = {}) {
   const modules = Object.fromEntries(
-    ["index.js", "ui.mjs", "auth.mjs"].map((n) => [
+    ["index.js", "ui.mjs", "ui.generated.mjs", "auth.mjs"].map((n) => [
       "worker/" + n,
       { type: "esm", contents: readFileSync("worker/" + n, "utf8") },
     ]),

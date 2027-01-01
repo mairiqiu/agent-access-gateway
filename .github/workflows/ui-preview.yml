@@ -1,0 +1,57 @@
+name: Isolated UI cloud acceptance
+on:
+  push:
+    branches: [feature/ui-preview]
+    paths: ['.preview/request.json']
+permissions:
+  contents: read
+
+jobs:
+  request:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/ui-preview'
+    runs-on: ubuntu-latest
+    outputs:
+      accepted: ${{ steps.gate.outputs.accepted }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - id: gate
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/preview-gate.mjs
+  preview:
+    needs: request
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/ui-preview' && needs.request.outputs.accepted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: isolated-ui-preview
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: npm ci
+      - run: npm test
+      - run: mkdir -p bin && CGO_ENABLED=0 go build -trimpath -tags aagfixture -o bin/aag-fixture ./cmd/aag
+      - run: npx --no-install playwright-core install --with-deps chromium
+      - name: Local isolated browser acceptance
+        run: AAG_E2E_BIN="$PWD/bin/aag-fixture" npm run test:browser
+      - name: Disposable Worker and D1 HTTPS acceptance
+        env:
+          AAG_PREVIEW_GATE: ${{ needs.request.outputs.accepted }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/cloud-ui-preview.mjs run
+      - name: Verify disposable resources are absent
+        if: always()
+        env:
+          AAG_PREVIEW_GATE: ${{ needs.request.outputs.accepted }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/cloud-ui-preview.mjs cleanup

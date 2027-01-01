@@ -196,7 +196,21 @@ async function route(req, env, ctx) {
     fail(403, "HTTPS required");
   if (req.headers.has("Origin") && req.headers.get("Origin") !== origin)
     fail(403, "cross-origin request");
-  if (m === "GET" && p === "/") return str(home, "text/html; charset=utf-8");
+  if (m === "GET" && p === "/") {
+    // css-render may create dynamic style elements only with this document's
+    // fresh style nonce. No unsafe-inline or unsafe-eval, including scripts.
+    const nonce = b64(crypto.getRandomValues(new Uint8Array(18)));
+    return new Response(home.replace("__AAG_STYLE_NONCE__", nonce), {
+      headers: {
+        ...security,
+        "Content-Security-Policy": security["Content-Security-Policy"].replace(
+          "style-src 'self'",
+          "style-src 'self' 'nonce-" + nonce + "'",
+        ),
+        "Content-Type": "text/html; charset=utf-8",
+      },
+    });
+  }
   if (m === "GET" && p === "/ui.js")
     return str(ui, "application/javascript; charset=utf-8");
   if (m === "GET" && p === "/ui.css")

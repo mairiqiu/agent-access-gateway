@@ -253,6 +253,22 @@ test("authenticated request → owner decision → direct device lookup; one-sho
     assert(!JSON.stringify(state).includes(first.credential));
     const home = await mf.dispatchFetch(ORIGIN + "/");
     assert.equal(home.status, 200);
+    const policy = home.headers.get("Content-Security-Policy");
+    assert.match(policy, /(?:^|; )script-src 'self'(?:;|$)/);
+    assert(
+      !policy.includes("unsafe-eval") && !policy.includes("unsafe-inline"),
+    );
+    assert.match(policy, /(?:^|; )connect-src 'self'(?:;|$)/);
+    const nonce = /style-src 'self' 'nonce-([A-Za-z0-9+/]+)'/.exec(policy)?.[1];
+    assert(nonce);
+    assert(
+      (await home.text()).includes(
+        '<meta name="aag-style-nonce" content="' + nonce + '">',
+      ),
+    );
+    const home2 = await mf.dispatchFetch(ORIGIN + "/");
+    assert.notEqual(home2.headers.get("Content-Security-Policy"), policy);
+
     const browserScript = await mf.dispatchFetch(ORIGIN + "/ui.js");
     assert.equal(browserScript.status, 200);
     new vm.Script(await browserScript.text());

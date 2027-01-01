@@ -7,11 +7,20 @@
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local",
     "db:local": "wrangler d1 migrations apply DB --local",
-    "format:check": "prettier --check worker/*.js worker/*.mjs scripts/deploy-config.mjs test/*.mjs"
+    "format:check": "prettier --check worker/index.js worker/auth.mjs worker/ui.mjs scripts/*.mjs test/*.mjs web/*.vue web/*.js web/*.css web/*.html",
+    "build:ui": "node scripts/build-ui.mjs",
+    "pretest": "npm run build:ui",
+    "predev": "npm run build:ui",
+    "test:browser": "node --test test/browser-ui.e2e.mjs"
   },
   "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.1",
     "miniflare": "5.20261217.1",
+    "naive-ui": "2.45.3",
+    "playwright-core": "1.66.0",
     "prettier": "3.6.2",
+    "vite": "7.3.8",
+    "vue": "3.5.47",
     "wrangler": "4.177.0"
   }
 }
