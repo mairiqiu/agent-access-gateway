@@ -8,11 +8,14 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,7 +58,24 @@ func entry(args []string) error {
 		if len(args) != 2 || args[1] != "--fixture" {
 			return errors.New("demo --fixture required")
 		}
-		return demo()
+		if os.Geteuid() != 0 || os.Getenv("AAG2_DISPOSABLE_FIXTURE") != "1" {
+			return errors.New("explicit disposable root fixture required")
+		}
+		exe, e := os.Executable()
+		if e != nil {
+			return e
+		}
+		cmd := exec.Command(exe, "_private_demo")
+		cmd.Env = []string{"AAG2_DISPOSABLE_FIXTURE=1", "AAG2_SSH_FIXTURE=" + os.Getenv("AAG2_SSH_FIXTURE"), "SUDO_USER=" + os.Getenv("SUDO_USER"), "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNS}
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
+	case "_private_demo":
+		if len(args) != 1 || os.Geteuid() != 0 || os.Getenv("AAG2_DISPOSABLE_FIXTURE") != "1" {
+			return errors.New("invalid private fixture")
+		}
+		return privateDemo()
 	case "daemon":
 		if len(args) != 3 || args[1] != "--fixture" {
 			return errors.New("daemon supports only the isolated fixture configuration")
@@ -154,7 +174,7 @@ func newController() (*fixtureController, error) {
 		return nil, e
 	}
 	store := &memoryStore{leases: map[string]core.Lease{}, operations: map[string]core.Operation{}}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || (r.URL.Path != "/v2/fixture/check" && r.URL.Path != "/v2/fixture/consume") {
 			http.NotFound(w, r)
 			return
@@ -188,7 +208,29 @@ func newController() (*fixtureController, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(core.Sign(priv, lease, ch.Nonce))
 	}))
-	return &fixtureController{store, server, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), pub, false}, nil
+	tlsPub, tlsPriv, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		server.Close()
+		return nil, e
+	}
+	serial, e := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if e != nil {
+		server.Close()
+		return nil, e
+	}
+	if serial.Sign() == 0 {
+		serial.SetInt64(1)
+	}
+	now := time.Now()
+	tpl := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "AAG disposable fixture"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(5 * time.Minute), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}}
+	der, e := x509.CreateCertificate(rand.Reader, &tpl, &tpl, tlsPub, tlsPriv)
+	if e != nil {
+		server.Close()
+		return nil, e
+	}
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: tlsPriv}}}
+	server.StartTLS()
+	return &fixtureController{store, server, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pub, false}, nil
 }
 func (s *memoryStore) Take(_ context.Context, id string) (core.Operation, bool, error) {
 	s.mu.Lock()
@@ -595,4 +637,30 @@ func fixtureOperationDemo(root string, c *fixtureController) error {
 	}
 	fmt.Println("PASS exact privileged fixture action denied before approval, consumed once, replay denied")
 	return nil
+}
+
+// A test-only private /run lets isolated sshd use its compiled-in
+// privilege-separation pathname without creating /run/sshd on the VM host.
+func privateDemo() error {
+	self, e := os.Readlink("/proc/self/ns/mnt")
+	if e != nil {
+		return e
+	}
+	init, e := os.Readlink("/proc/1/ns/mnt")
+	if e != nil || self == init {
+		return errors.New("private fixture mount namespace required")
+	}
+	if e = unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); e != nil {
+		return e
+	}
+	if os.Getenv("AAG2_SSH_FIXTURE") == "1" {
+		if e = unix.Mount("tmpfs", "/run", "tmpfs", unix.MS_NODEV|unix.MS_NOSUID, "mode=0755,size=67108864"); e != nil {
+			return e
+		}
+		defer unix.Unmount("/run", unix.MNT_DETACH)
+		if e = os.Mkdir("/run/sshd", 0755); e != nil {
+			return e
+		}
+	}
+	return demo()
 }
