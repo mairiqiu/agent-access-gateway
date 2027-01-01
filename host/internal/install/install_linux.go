@@ -213,6 +213,9 @@ func Preflight(start, count uint32) error {
 	if e = unix.Statfs("/sys/fs/cgroup", &fs); e != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
 		return errors.New("cgroup v2 required")
 	}
+	if e = unix.Statfs("/var/lib", &fs); e != nil || fs.Flags&unix.ST_NOEXEC != 0 {
+		return errors.New("executable root-owned /var/lib filesystem required (noexec is never remounted)")
+	}
 	if _, e = runtimeassets.Crun(); e != nil {
 		return fmt.Errorf("embedded runtime unavailable: %w", e)
 	}

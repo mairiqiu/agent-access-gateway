@@ -56,3 +56,32 @@ jobs:
           bash scripts/fetch-assets.sh
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
           bash scripts/test-kernel-510.sh
+  host-systemd:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with:
+          ref: e154a34268dec06f20e20a3358757d883dfe1619
+          path: hub-candidate
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - name: Real candidate Hub harness dependencies
+        working-directory: hub-candidate
+        run: npm ci
+      - name: Build verified static Host
+        run: |
+          sudo apt-get update -qq
+          bash scripts/fetch-assets.sh
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o aag ./cmd/aag
+      - name: Actual installation, systemd, standard SSH, Hub approvals, OCI and owned uninstall
+        run: bash scripts/test-install-hub-ssh.sh "$GITHUB_WORKSPACE/hub-candidate"

@@ -3,7 +3,6 @@
 package sandbox
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"example.org/aag-host/internal/cgroup"
 	"example.org/aag-host/internal/hub"
@@ -21,7 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const RunRoot = "/run/aag/sessions"
+const RunRoot = "/var/lib/aag/runs"
 
 type Mapping struct {
 	Root uint32 `json:"root"`
@@ -70,7 +68,7 @@ func put(p string, b []byte, m os.FileMode) error {
 		return e
 	}
 	_, w := f.Write(b)
-	return errors.Join(w, f.Sync(), f.Close())
+	return errors.Join(w, f.Chmod(m), f.Sync(), f.Close())
 }
 func privateMode(p string, m os.FileMode, uid, gid int) error {
 	st, e := os.Lstat(p)
@@ -87,6 +85,10 @@ func SafeRun(id, dir string) bool { return hub.ValidID(id) && dir == filepath.Jo
 func PrepareRun(id string, m Mapping) (string, error) {
 	if !hub.ValidID(id) || !m.Valid() {
 		return "", errors.New("invalid run scope")
+	}
+	var fs unix.Statfs_t
+	if e := unix.Statfs(RunRoot, &fs); e != nil || fs.Flags&unix.ST_NOEXEC != 0 {
+		return "", fmt.Errorf("AAG executable run directory is unavailable or mounted noexec: %v", e)
 	}
 	dir := filepath.Join(RunRoot, "run-"+id)
 	if e := os.Mkdir(dir, 0700); e != nil {
@@ -208,13 +210,22 @@ func rootfs(c Config) error {
 	if e := os.Mkdir(p, 0755); e != nil {
 		return e
 	}
+	if e := os.Chmod(p, 0755); e != nil {
+		return e
+	}
 	for _, n := range []string{"bin", "proc", "dev", "tmp", "workspace", "aag", "aag/grants"} {
 		if e := os.Mkdir(filepath.Join(p, n), 0755); e != nil {
+			return e
+		}
+		if e := os.Chmod(filepath.Join(p, n), 0755); e != nil {
 			return e
 		}
 	}
 	for _, g := range c.Grants {
 		if e := os.Mkdir(filepath.Join(p, "aag/grants", g.ResourceID), 0755); e != nil {
+			return e
+		}
+		if e := os.Chmod(filepath.Join(p, "aag/grants", g.ResourceID), 0755); e != nil {
 			return e
 		}
 	}
@@ -382,6 +393,21 @@ func Helper(configPath string) error {
 	if e = put(binary, runtime, 0700); e != nil {
 		return e
 	}
+	// crun 1.32 upstream explicitly treats a read-only executable mount
+	// as equivalent protection to sealed memfd re-exec (cloned_binary.c,
+	// is_self_cloned). This verified per-run binary is immutable within the
+	// private mount namespace and inaccessible to the unprivileged guest.
+	// Do not override upstream self-protection flags or remount host storage.
+	if e = unix.Mount(binary, binary, "", unix.MS_BIND, ""); e != nil {
+		return e
+	}
+	if e = unix.Mount("", binary, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV, ""); e != nil {
+		return e
+	}
+	var fs unix.Statfs_t
+	if e = unix.Statfs(binary, &fs); e != nil || fs.Flags&unix.ST_RDONLY == 0 || fs.Flags&unix.ST_NOEXEC != 0 {
+		return errors.New("verified runtime executable must have private read-only executable mount")
+	}
 	runtimeRoot := filepath.Join(c.RunDir, "runtime")
 	if e = os.Mkdir(runtimeRoot, 0700); e != nil {
 		return e
@@ -412,20 +438,13 @@ func Cleanup(c Config) error {
 	if e := privateMode(c.RunDir, 0710, 0, int(c.Mapping.Root)); e != nil {
 		return e
 	}
-	root := filepath.Join(c.RunDir, "runtime")
-	if _, e := os.Stat(filepath.Join(root, c.RunID)); e == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(c.RunDir, "crun"), "--root", root, "--cgroup-manager", "cgroupfs", "delete", c.RunID)
-		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-		if b, e := cmd.CombinedOutput(); e != nil {
-			return fmt.Errorf("runtime cleanup failed: %w: %s", e, b)
-		}
-	} else if !os.IsNotExist(e) {
+	// A dead workload's runtime state may contain a stale numeric PID.
+	// Never execute a runtime delete against that PID. All private mounts
+	// died with the verified-empty launcher/guest cgroup; Group.Close owns
+	// cgroup removal separately. The root-owned per-run directory is the
+	// only remaining object. Refuse any host-visible mount before removing.
+	if e := RejectNested(c.RunDir); e != nil {
 		return e
-	}
-	if _, e := os.Stat(filepath.Join(root, c.RunID)); !os.IsNotExist(e) {
-		return errors.New("stale runtime state")
 	}
 	return os.RemoveAll(c.RunDir)
 }

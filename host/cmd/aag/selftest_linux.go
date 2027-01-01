@@ -50,13 +50,13 @@ func privateSelftest() (ret error) {
 	if e = unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); e != nil {
 		return e
 	}
-	if _, e = os.Lstat(hostcfg.RunDir); !os.IsNotExist(e) {
+	if _, e = os.Lstat(hostcfg.StateDir); !os.IsNotExist(e) {
 		return errors.New("selftest refuses an existing AAG runtime tree")
 	}
-	if e = hostcfg.NewDir(hostcfg.RunDir, 0711, 0, 0); e != nil {
+	if e = hostcfg.NewDir(hostcfg.StateDir, 0711, 0, 0); e != nil {
 		return e
 	}
-	defer func() { ret = errors.Join(ret, os.Remove(hostcfg.RunDir)) }()
+	defer func() { ret = errors.Join(ret, os.Remove(hostcfg.StateDir)) }()
 	if e = hostcfg.NewDir(hostcfg.SessionDir, 0711, 0, 0); e != nil {
 		return e
 	}

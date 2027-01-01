@@ -42,7 +42,7 @@ mount -t devtmpfs devtmpfs /dev
 # ordinary tmpfs root before running real OCI guest namespaces.
 mkdir /newroot
 mount -t tmpfs tmpfs /newroot -o mode=0755,size=536870912
-mkdir -p /newroot/bin /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/etc
+mkdir -p /newroot/bin /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/tmp /newroot/etc /newroot/var/lib
 cp /bin/busybox /newroot/bin/busybox
 ln -s busybox /newroot/bin/sh
 cp /aag /cgroup.test /init2 /newroot/

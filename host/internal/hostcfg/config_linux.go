@@ -40,7 +40,7 @@ const (
 	WorkspaceDir    = StateDir + "/workspaces"
 	MarkerFile      = StateDir + "/host-private-marker"
 	RunDir          = "/run/aag"
-	SessionDir      = RunDir + "/sessions"
+	SessionDir      = StateDir + "/runs"
 	RootSocket      = RunDir + "/root.sock"
 	EntrySocket     = RunDir + "/entry.sock"
 	Home            = StateDir + "/agent-home"
