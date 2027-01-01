@@ -21,6 +21,10 @@ export function options(password, extra = {}, outbound) {
       { type: "esm", contents: readFileSync("worker/" + n, "utf8") },
     ]),
   );
+  modules["shared/approval-links.mjs"] = {
+    type: "esm",
+    contents: readFileSync("shared/approval-links.mjs", "utf8"),
+  };
   return {
     host: "127.0.0.1",
     port: 0,

@@ -4,7 +4,16 @@ import GatewayShell from "./vendor/soybean-layout/GatewayShell.vue";
 import ThemeDrawer from "./vendor/soybean-theme/ThemeDrawer.vue";
 import ThemeSchemaSwitch from "./vendor/soybean-theme/ThemeSchemaSwitch.vue";
 import { useSoybeanTheme } from "./vendor/soybean-theme/useSoybeanTheme.js";
-import { computed, h, onMounted, onBeforeUnmount, ref, shallowRef } from "vue";
+import {
+  computed,
+  h,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  nextTick,
+} from "vue";
+import { parseFocusHash } from "../shared/approval-links.mjs";
 import {
   NConfigProvider,
   NButton,
@@ -20,6 +29,8 @@ import {
   NSpin,
   NIcon,
   NDivider,
+  NTabs,
+  NTab,
   zhCN,
   dateZhCN,
 } from "naive-ui";
@@ -133,9 +144,63 @@ const menuOptionsFor = (mobile) =>
 const menuOptions = menuOptionsFor(false);
 const mobileMenuOptions = menuOptionsFor(true);
 const page = ref("approvals");
+const deviceTab = ref("pending");
+const focusTarget = shallowRef(null);
+const focusRecord = shallowRef(null);
+let lastScrolledFocus = "";
+function clearFocus() {
+  focusTarget.value = null;
+  focusRecord.value = null;
+  lastScrolledFocus = "";
+  if (parseFocusHash(window.location.hash))
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + window.location.search,
+    );
+}
+function useFocusHash() {
+  const target = parseFocusHash(window.location.hash);
+  focusTarget.value = target;
+  focusRecord.value = null;
+  lastScrolledFocus = "";
+  if (!target) return;
+  page.value = target.kind === "pair" ? "devices" : "approvals";
+  if (target.kind === "pair") {
+    deviceTab.value = "pending";
+    pairPage.value = 1;
+  }
+}
+function onFocusHashChange() {
+  if (authState.value !== "authenticated") return;
+  useFocusHash();
+  refreshAfterMutation();
+}
+function changeDeviceTab(tab) {
+  if (!["pending", "trusted"].includes(tab) || tab === deviceTab.value) return;
+  clearFocus();
+  deviceTab.value = tab;
+  pairPage.value = 1;
+  refreshAfterMutation();
+}
+function focused(kind, id) {
+  return (
+    focusTarget.value?.kind === kind &&
+    focusTarget.value?.id === id &&
+    !!focusRecord.value &&
+    live(focusRecord.value)
+  );
+}
+function includeFocus(rows, kind) {
+  const r = focusRecord.value;
+  return focusTarget.value?.kind === kind && r && live(r)
+    ? [r, ...rows.filter((x) => x.id !== r.id)]
+    : rows;
+}
 const currentPage = computed(() => navItems.find((i) => i.key === page.value));
 function navigate(key) {
   if (navItems.some((i) => i.key === key)) {
+    clearFocus();
     page.value = key;
     mobileDrawerOpen.value = false;
   }
@@ -293,6 +358,10 @@ function clearSession() {
   notice.value = "";
   password.value = "";
   page.value = "approvals";
+  deviceTab.value = "pending";
+  focusTarget.value = null;
+  focusRecord.value = null;
+  lastScrolledFocus = "";
   mobileDrawerOpen.value = false;
   themeSettingsOpen.value = false;
   actionOpen.value = false;
@@ -319,6 +388,7 @@ function establishSession(j) {
   csrf = j.csrf;
   authState.value = "authenticated";
   loginError.value = "";
+  useFocusHash();
 }
 // The server's validated management prefix is provided only by the console
 // document. No absolute public admin location is built into the JavaScript.
@@ -446,6 +516,7 @@ async function logout() {
   notice.value = "";
   try {
     await api("/auth/logout", {});
+    clearFocus();
     setAuth("login", "已退出登录。");
   } catch (e) {
     if (!e.expired)
@@ -460,13 +531,27 @@ async function refresh() {
     seq = ++refreshSeq;
   stateBusy.value = true;
   try {
+    const target = focusTarget.value;
     const j = await api(
-      "/admin/state?devices=enrolled&devicePage=" +
+      "/admin/state?devices=enrolled&pairView=" +
+        deviceTab.value +
+        "&devicePage=" +
         devicePage.value +
         "&pairPage=" +
         pairPage.value,
     );
     if (rev !== epoch || seq !== refreshSeq || logoutBusy.value) return;
+    if (target && focusTarget.value === target) {
+      const focus = await api(
+        "/admin/focus?kind=" + target.kind + "&id=" + target.id,
+      );
+      if (rev !== epoch || seq !== refreshSeq || logoutBusy.value) return;
+      if (focusTarget.value === target)
+        focusRecord.value =
+          focus.record?.id === target.id && focus.record?.state === "pending"
+            ? focus.record
+            : null;
+    }
     if (
       !Array.isArray(j.agents) ||
       !Array.isArray(j.devices) ||
@@ -485,7 +570,7 @@ async function refresh() {
       nonnegative(j.counts?.devices, j.devices.length),
     );
     const lastPairPage = pageCount(
-      nonnegative(j.counts?.pairs, j.pairs.length),
+      nonnegative(j.counts?.visiblePairs, j.pairs.length),
     );
     if (devicePage.value > lastDevicePage || pairPage.value > lastPairPage) {
       devicePage.value = Math.min(devicePage.value, lastDevicePage);
@@ -500,6 +585,26 @@ async function refresh() {
     serverClock.value = j.now;
     refreshedAt.value = new Date();
     stateError.value = "";
+    if (
+      target &&
+      focusTarget.value === target &&
+      focusRecord.value &&
+      lastScrolledFocus !== target.id
+    ) {
+      await nextTick();
+      if (focusTarget.value === target && rev === epoch && seq === refreshSeq) {
+        const record = document.querySelector(
+          '[data-testid="' +
+            (target.kind === "pair" ? "device-pair-" : "grant-") +
+            target.id +
+            '"]',
+        );
+        if (record) {
+          record.scrollIntoView({ block: "center", behavior: "auto" });
+          lastScrolledFocus = target.id;
+        }
+      }
+    }
   } catch (e) {
     if (rev === epoch && !e.expired) stateError.value = asMessage(e);
   } finally {
@@ -537,17 +642,21 @@ onMounted(() => {
   }, 15000);
   clockTimer = setInterval(checkClock, 1000);
   window.addEventListener("pageshow", onPageShow);
+  window.addEventListener("hashchange", onFocusHashChange);
 });
 onBeforeUnmount(() => {
   clearInterval(timer);
   clearInterval(clockTimer);
   window.removeEventListener("pageshow", onPageShow);
+  window.removeEventListener("hashchange", onFocusHashChange);
   clearSession();
 });
 
 const agents = computed(() => dashboard.value?.agents ?? []);
 const devices = computed(() => dashboard.value?.devices ?? []);
-const pairs = computed(() => dashboard.value?.pairs ?? []);
+const pairs = computed(() =>
+  includeFocus(dashboard.value?.pairs ?? [], "pair"),
+);
 const pairing = computed(
   () => dashboard.value?.pairing ?? { enabled: false, updated: null },
 );
@@ -568,16 +677,18 @@ const pendingPairCount = computed(() =>
   nonnegative(dashboard.value?.counts?.pendingPairs, pendingPairs.value.length),
 );
 const totalPairCount = computed(() =>
-  nonnegative(dashboard.value?.counts?.pairs, pairs.value.length),
+  nonnegative(dashboard.value?.counts?.visiblePairs, pairs.value.length),
 );
 const pendingDeviceLimit = computed(() =>
   positive(dashboard.value?.limits?.pendingDevices, 100),
 );
 const devicePageCount = computed(() => pageCount(deviceCount.value));
 const pairPageCount = computed(() => pageCount(totalPairCount.value));
-const pairHistory = computed(() =>
-  pairs.value.filter(
-    (p) => !["pending", "approved"].includes(p.state) || !live(p),
+const pairHistory = computed(() => dashboard.value?.historicalPairs ?? []);
+const trustedPairCount = computed(() =>
+  nonnegative(
+    dashboard.value?.counts?.trustedPairs,
+    approvedPairs.value.length,
   ),
 );
 function pairFingerprint(pair) {
@@ -598,7 +709,9 @@ function pairStatus(pair) {
     }[pair.state] || ["未知状态", "default"]
   );
 }
-const requests = computed(() => dashboard.value?.requests ?? []);
+const requests = computed(() =>
+  includeFocus(dashboard.value?.requests ?? [], "grant"),
+);
 const audit = computed(() => dashboard.value?.audit ?? []);
 const live = (g) => g.until > serverClock.value;
 const usable = (g) =>
@@ -1066,6 +1179,20 @@ async function saveAgent() {
             role="status"
             >{{ notice }}</NAlert
           >
+          <NAlert
+            v-if="focusTarget && dashboard"
+            :type="focusRecord && live(focusRecord) ? 'info' : 'warning'"
+            class="feedback"
+            data-testid="approval-link-notice"
+            closable
+            @close="clearFocus"
+          >
+            {{
+              focusRecord && live(focusRecord)
+                ? "已定位通知对应的待审批申请，请核对后手动选择。"
+                : "该通知对应的申请已处理、过期或不存在。"
+            }}
+          </NAlert>
           <NCard v-if="!dashboard" :bordered="true" class="section-card">
             <div class="loading-panel">
               <NSpin v-if="stateBusy" />
@@ -1118,6 +1245,7 @@ async function saveAgent() {
                 v-for="g in pending"
                 :key="g.id"
                 class="record"
+                :class="{ 'notification-focus': focused('grant', g.id) }"
                 :data-testid="'grant-' + g.id"
               >
                 <div class="record-main">
@@ -1284,10 +1412,43 @@ async function saveAgent() {
             </div>
           </NCard>
           <template v-else-if="page === 'devices'">
+            <NTabs
+              :value="deviceTab"
+              @update:value="changeDeviceTab"
+              type="line"
+              size="large"
+              class="device-tabs"
+              data-testid="device-tabs"
+              role="tablist"
+              aria-label="设备状态"
+            >
+              <NTab
+                name="pending"
+                data-testid="device-tab-pending"
+                role="tab"
+                tabindex="0"
+                :aria-selected="deviceTab === 'pending'"
+                aria-controls="pending-device-panel"
+                @keydown.enter.prevent="changeDeviceTab('pending')"
+                @keydown.space.prevent="changeDeviceTab('pending')"
+                >待审批 · {{ pendingPairCount }}</NTab
+              >
+              <NTab
+                name="trusted"
+                data-testid="device-tab-trusted"
+                role="tab"
+                tabindex="0"
+                :aria-selected="deviceTab === 'trusted'"
+                aria-controls="trusted-device-panel"
+                @keydown.enter.prevent="changeDeviceTab('trusted')"
+                @keydown.space.prevent="changeDeviceTab('trusted')"
+                >已信任 · {{ deviceCount + trustedPairCount }}</NTab
+              >
+            </NTabs>
             <NCard :bordered="false" class="section-card">
               <template #header>
                 <div class="section-title">
-                  设备信任申请
+                  设备接入设置
                   <NTag
                     :bordered="false"
                     size="small"
@@ -1354,240 +1515,167 @@ async function saveAgent() {
                 匹配码只允许设备发起登记。仍需在这里逐字核对完整指纹、信任设备。登记仅建立设备身份，不允许
                 Agent 直接登录或执行操作。
               </NAlert>
-              <NEmpty
-                v-if="!pendingPairs.length && !approvedPairs.length"
-                :description="
-                  pairPageCount > 1
-                    ? '本页暂无待处理设备申请'
-                    : '暂无设备信任申请'
-                "
-                class="empty-state"
-              >
-                <template #extra
-                  >设备通过 CLI 提交申请后会显示在这里。</template
-                >
-              </NEmpty>
-              <div
-                v-for="pair in pendingPairs"
-                :key="pair.id"
-                class="record pairing-record"
-                :data-testid="'device-pair-' + pair.id"
-              >
-                <div class="record-main">
-                  <div class="record-head">
-                    <strong>{{ pair.device }}</strong
-                    ><NTag size="small" type="warning" :bordered="false">{{
-                      pairStatus(pair)[0]
-                    }}</NTag>
-                  </div>
-                  <p class="record-meta">
-                    设备自报（未经验证）：{{ pair.os || "未知系统" }} /
-                    {{ pair.arch || "未知架构" }}
-                  </p>
-                  <div class="fingerprint-label">
-                    与目标设备终端显示的指纹逐字核对
-                  </div>
-                  <code
-                    class="pair-fingerprint"
-                    data-testid="pair-fingerprint"
-                    >{{ pairFingerprint(pair) }}</code
-                  >
-                  <p class="record-meta">
-                    申请于 {{ formatTime(pair.created) }} ·
-                    {{ remainingText(pair) }} 后失效
-                  </p>
-                </div>
-                <div class="record-actions">
-                  <NButton
-                    size="large"
-                    type="error"
-                    secondary
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="pair-deny"
-                    @click="planPair(pair, 'deny')"
-                    >拒绝</NButton
-                  >
-                  <NButton
-                    size="large"
-                    type="primary"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="pair-allow"
-                    @click="planPair(pair, 'allow')"
-                    >信任</NButton
-                  >
-                </div>
-              </div>
-              <div v-if="approvedPairs.length" class="pair-subheading">
-                已信任 · 等待设备登记
-              </div>
-              <div
-                v-for="pair in approvedPairs"
-                :key="pair.id"
-                class="record pairing-record"
-                :data-testid="'device-pair-' + pair.id"
-              >
-                <div class="record-main">
-                  <div class="record-head">
-                    <strong>{{ pair.device }}</strong
-                    ><NTag size="small" type="info" :bordered="false">{{
-                      pairStatus(pair)[0]
-                    }}</NTag>
-                  </div>
-                  <code
-                    class="pair-fingerprint"
-                    data-testid="pair-fingerprint"
-                    >{{ pairFingerprint(pair) }}</code
-                  >
-                  <p class="record-meta">
-                    目标设备尚未领取登记许可 · {{ remainingText(pair) }} 后失效
-                  </p>
-                </div>
-                <div class="record-actions">
-                  <NButton
-                    size="large"
-                    secondary
-                    type="error"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="pair-revoke"
-                    @click="planPair(pair, 'revoke')"
-                    >撤销信任</NButton
-                  >
-                </div>
-              </div>
-              <div
-                v-if="pairPageCount > 1"
-                class="list-pagination"
-                data-testid="pair-pagination"
-              >
-                <span>登记记录第 {{ pairPage }} / {{ pairPageCount }} 页</span>
-                <div>
-                  <NButton
-                    size="small"
-                    :disabled="pairPage <= 1 || stateBusy"
-                    data-testid="pair-prev"
-                    @click="changeListPage('pair', pairPage - 1)"
-                    >上一页</NButton
-                  ><NButton
-                    size="small"
-                    :disabled="pairPage >= pairPageCount || stateBusy"
-                    data-testid="pair-next"
-                    @click="changeListPage('pair', pairPage + 1)"
-                    >下一页</NButton
-                  >
-                </div>
-              </div>
             </NCard>
-            <NCard :bordered="false" class="section-card">
-              <template #header
-                ><div class="section-title">
-                  已登记设备
-                  <NTag :bordered="false" size="small">{{
-                    devicePageCount > 1
-                      ? "本页 " + registeredDevices.length
-                      : registeredDevices.length
-                  }}</NTag>
-                </div></template
+            <div
+              v-if="deviceTab === 'pending'"
+              class="device-tab-panel"
+              role="tabpanel"
+              id="pending-device-panel"
+              aria-label="待审批"
+            >
+              <NCard
+                :bordered="false"
+                class="section-card"
+                data-testid="device-pending-list"
               >
-              <p class="device-cap-note" data-testid="device-capacity">
-                已登记设备总数：{{ deviceCount }}·
-                已登记设备不受待确认队列上限影响。
-              </p>
-              <NEmpty
-                v-if="!registeredDevices.length"
-                :description="
-                  devicePageCount > 1
-                    ? '本页暂无已登记设备'
-                    : '还没有完成登记的设备'
-                "
-                class="empty-state"
-                ><template #extra
-                  >设备通过信任确认并领取登记许可后，会出现在这里。</template
-                ></NEmpty
-              >
-              <div
-                v-for="d in registeredDevices"
-                :key="d.id"
-                class="record"
-                :data-testid="'device-' + d.id"
-              >
-                <div class="record-main">
-                  <div class="record-head">
-                    <strong>{{ d.id }}</strong
-                    ><NTag
-                      :type="d.enabled ? 'success' : 'default'"
-                      :bordered="false"
-                      size="small"
-                      >{{ d.enabled ? "已启用" : "已停用" }}</NTag
-                    ><NTag type="info" :bordered="false" size="small"
-                      >已登记</NTag
+                <NEmpty
+                  v-if="!pendingPairs.length"
+                  :description="
+                    pairPageCount > 1
+                      ? '本页暂无待处理设备申请'
+                      : '暂无设备信任申请'
+                  "
+                  class="empty-state"
+                >
+                  <template #extra
+                    >设备通过 CLI 提交申请后会显示在这里。</template
+                  >
+                </NEmpty>
+                <div
+                  v-for="pair in pendingPairs"
+                  :key="pair.id"
+                  class="record pairing-record"
+                  :class="{ 'notification-focus': focused('pair', pair.id) }"
+                  :data-testid="'device-pair-' + pair.id"
+                >
+                  <div class="record-main">
+                    <div class="record-head">
+                      <strong>{{ pair.device }}</strong
+                      ><NTag size="small" type="warning" :bordered="false">{{
+                        pairStatus(pair)[0]
+                      }}</NTag>
+                    </div>
+                    <p class="record-meta">
+                      设备自报（未经验证）：{{ pair.os || "未知系统" }} /
+                      {{ pair.arch || "未知架构" }}
+                    </p>
+                    <div class="fingerprint-label">
+                      与目标设备终端显示的指纹逐字核对
+                    </div>
+                    <code
+                      class="pair-fingerprint"
+                      data-testid="pair-fingerprint"
+                      >{{ pairFingerprint(pair) }}</code
+                    >
+                    <p class="record-meta">
+                      申请于 {{ formatTime(pair.created) }} ·
+                      {{ remainingText(pair) }} 后失效
+                    </p>
+                  </div>
+                  <div class="record-actions">
+                    <NButton
+                      size="large"
+                      type="error"
+                      secondary
+                      :disabled="stateBusy || logoutBusy"
+                      data-testid="pair-deny"
+                      @click="planPair(pair, 'deny')"
+                      >拒绝</NButton
+                    >
+                    <NButton
+                      size="large"
+                      type="primary"
+                      :disabled="stateBusy || logoutBusy"
+                      data-testid="pair-allow"
+                      @click="planPair(pair, 'allow')"
+                      >信任</NButton
                     >
                   </div>
-                  <p class="record-meta">
-                    独立设备身份已登记。登记不代表批准访问。
-                  </p>
                 </div>
-                <div class="record-actions">
-                  <NButton
-                    secondary
-                    :type="d.enabled ? 'error' : 'primary'"
-                    size="large"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="device-toggle"
-                    @click="planToggle('device', d)"
-                    >{{ d.enabled ? "停用" : "启用" }}</NButton
-                  >
-                  <NButton
-                    v-if="!d.enabled"
-                    secondary
-                    type="error"
-                    size="large"
-                    :disabled="stateBusy || logoutBusy"
-                    data-testid="device-remove"
-                    @click="planDeviceRemove(d)"
-                    >移除</NButton
-                  >
-                </div>
-              </div>
-              <div
-                v-if="devicePageCount > 1"
-                class="list-pagination"
-                data-testid="device-pagination"
-              >
-                <span>设备第 {{ devicePage }} / {{ devicePageCount }} 页</span>
-                <div>
-                  <NButton
-                    size="small"
-                    :disabled="devicePage <= 1 || stateBusy"
-                    data-testid="device-prev"
-                    @click="changeListPage('device', devicePage - 1)"
-                    >上一页</NButton
-                  ><NButton
-                    size="small"
-                    :disabled="devicePage >= devicePageCount || stateBusy"
-                    data-testid="device-next"
-                    @click="changeListPage('device', devicePage + 1)"
-                    >下一页</NButton
-                  >
-                </div>
-              </div>
-            </NCard>
-            <NCard
-              v-if="pairHistory.length"
-              :bordered="false"
-              class="section-card"
-            >
-              <template #header
-                ><div class="section-title">
-                  近期设备信任记录
-                  <NTag :bordered="false" size="small">{{
-                    pairHistory.length
-                  }}</NTag>
-                </div></template
-              >
-              <details class="pair-details" data-testid="device-pair-history">
-                <summary>展开历史登记申请</summary>
                 <div
-                  v-for="pair in pairHistory"
+                  v-if="pairPageCount > 1"
+                  class="list-pagination"
+                  data-testid="pair-pagination"
+                >
+                  <span
+                    >登记记录第 {{ pairPage }} / {{ pairPageCount }} 页</span
+                  >
+                  <div>
+                    <NButton
+                      size="small"
+                      :disabled="pairPage <= 1 || stateBusy"
+                      data-testid="pair-prev"
+                      @click="changeListPage('pair', pairPage - 1)"
+                      >上一页</NButton
+                    ><NButton
+                      size="small"
+                      :disabled="pairPage >= pairPageCount || stateBusy"
+                      data-testid="pair-next"
+                      @click="changeListPage('pair', pairPage + 1)"
+                      >下一页</NButton
+                    >
+                  </div>
+                </div>
+              </NCard>
+              <NCard
+                v-if="pairHistory.length"
+                :bordered="false"
+                class="section-card"
+              >
+                <template #header
+                  ><div class="section-title">
+                    近期设备信任记录
+                    <NTag :bordered="false" size="small">{{
+                      pairHistory.length
+                    }}</NTag>
+                  </div></template
+                >
+                <details class="pair-details" data-testid="device-pair-history">
+                  <summary>展开历史登记申请</summary>
+                  <div
+                    v-for="pair in pairHistory"
+                    :key="pair.id"
+                    class="record pairing-record"
+                    :data-testid="'device-pair-' + pair.id"
+                  >
+                    <div class="record-main">
+                      <div class="record-head">
+                        <strong>{{ pair.device }}</strong
+                        ><NTag
+                          size="small"
+                          :type="pairStatus(pair)[1]"
+                          :bordered="false"
+                          >{{ pairStatus(pair)[0] }}</NTag
+                        >
+                      </div>
+                      <code class="pair-fingerprint">{{
+                        pairFingerprint(pair)
+                      }}</code>
+                      <p class="record-meta">
+                        申请于 {{ formatTime(pair.created) }}
+                      </p>
+                    </div>
+                  </div>
+                </details>
+              </NCard>
+            </div>
+            <div
+              v-else
+              class="device-tab-panel"
+              role="tabpanel"
+              id="trusted-device-panel"
+              aria-label="已信任"
+            >
+              <NCard
+                v-if="approvedPairs.length || pairPageCount > 1"
+                :bordered="false"
+                class="section-card"
+              >
+                <div v-if="approvedPairs.length" class="pair-subheading">
+                  已信任 · 等待设备登记
+                </div>
+                <div
+                  v-for="pair in approvedPairs"
                   :key="pair.id"
                   class="record pairing-record"
                   :data-testid="'device-pair-' + pair.id"
@@ -1595,23 +1683,155 @@ async function saveAgent() {
                   <div class="record-main">
                     <div class="record-head">
                       <strong>{{ pair.device }}</strong
-                      ><NTag
-                        size="small"
-                        :type="pairStatus(pair)[1]"
-                        :bordered="false"
-                        >{{ pairStatus(pair)[0] }}</NTag
-                      >
+                      ><NTag size="small" type="info" :bordered="false">{{
+                        pairStatus(pair)[0]
+                      }}</NTag>
                     </div>
-                    <code class="pair-fingerprint">{{
-                      pairFingerprint(pair)
-                    }}</code>
+                    <code
+                      class="pair-fingerprint"
+                      data-testid="pair-fingerprint"
+                      >{{ pairFingerprint(pair) }}</code
+                    >
                     <p class="record-meta">
-                      申请于 {{ formatTime(pair.created) }}
+                      目标设备尚未领取登记许可 ·
+                      {{ remainingText(pair) }} 后失效
                     </p>
                   </div>
+                  <div class="record-actions">
+                    <NButton
+                      size="large"
+                      secondary
+                      type="error"
+                      :disabled="stateBusy || logoutBusy"
+                      data-testid="pair-revoke"
+                      @click="planPair(pair, 'revoke')"
+                      >撤销信任</NButton
+                    >
+                  </div>
                 </div>
-              </details>
-            </NCard>
+                <div
+                  v-if="pairPageCount > 1"
+                  class="list-pagination"
+                  data-testid="pair-pagination"
+                >
+                  <span
+                    >登记记录第 {{ pairPage }} / {{ pairPageCount }} 页</span
+                  >
+                  <div>
+                    <NButton
+                      size="small"
+                      :disabled="pairPage <= 1 || stateBusy"
+                      data-testid="pair-prev"
+                      @click="changeListPage('pair', pairPage - 1)"
+                      >上一页</NButton
+                    ><NButton
+                      size="small"
+                      :disabled="pairPage >= pairPageCount || stateBusy"
+                      data-testid="pair-next"
+                      @click="changeListPage('pair', pairPage + 1)"
+                      >下一页</NButton
+                    >
+                  </div>
+                </div>
+              </NCard>
+
+              <NCard :bordered="false" class="section-card">
+                <template #header
+                  ><div class="section-title">
+                    已登记设备
+                    <NTag :bordered="false" size="small">{{
+                      devicePageCount > 1
+                        ? "本页 " + registeredDevices.length
+                        : registeredDevices.length
+                    }}</NTag>
+                  </div></template
+                >
+                <p class="device-cap-note" data-testid="device-capacity">
+                  已登记设备总数：{{ deviceCount }}·
+                  已登记设备不受待确认队列上限影响。
+                </p>
+                <NEmpty
+                  v-if="!registeredDevices.length"
+                  :description="
+                    devicePageCount > 1
+                      ? '本页暂无已登记设备'
+                      : '还没有完成登记的设备'
+                  "
+                  class="empty-state"
+                  ><template #extra
+                    >设备通过信任确认并领取登记许可后，会出现在这里。</template
+                  ></NEmpty
+                >
+                <div
+                  v-for="d in registeredDevices"
+                  :key="d.id"
+                  class="record"
+                  :data-testid="'device-' + d.id"
+                >
+                  <div class="record-main">
+                    <div class="record-head">
+                      <strong>{{ d.id }}</strong
+                      ><NTag
+                        :type="d.enabled ? 'success' : 'default'"
+                        :bordered="false"
+                        size="small"
+                        >{{ d.enabled ? "已启用" : "已停用" }}</NTag
+                      ><NTag type="info" :bordered="false" size="small"
+                        >已登记</NTag
+                      >
+                    </div>
+                    <p class="record-meta">
+                      独立设备身份已登记。登记不代表批准访问。
+                    </p>
+                  </div>
+                  <div class="record-actions">
+                    <NButton
+                      secondary
+                      :type="d.enabled ? 'error' : 'primary'"
+                      size="large"
+                      :disabled="stateBusy || logoutBusy"
+                      data-testid="device-toggle"
+                      @click="planToggle('device', d)"
+                      >{{ d.enabled ? "停用" : "启用" }}</NButton
+                    >
+                    <NButton
+                      v-if="!d.enabled"
+                      secondary
+                      type="error"
+                      size="large"
+                      :disabled="stateBusy || logoutBusy"
+                      data-testid="device-remove"
+                      @click="planDeviceRemove(d)"
+                      >移除</NButton
+                    >
+                  </div>
+                </div>
+                <div
+                  v-if="devicePageCount > 1"
+                  class="list-pagination"
+                  data-testid="device-pagination"
+                >
+                  <span
+                    >设备第 {{ devicePage }} / {{ devicePageCount }} 页</span
+                  >
+                  <div>
+                    <NButton
+                      size="small"
+                      :disabled="devicePage <= 1 || stateBusy"
+                      data-testid="device-prev"
+                      @click="changeListPage('device', devicePage - 1)"
+                      >上一页</NButton
+                    ><NButton
+                      size="small"
+                      :disabled="devicePage >= devicePageCount || stateBusy"
+                      data-testid="device-next"
+                      @click="changeListPage('device', devicePage + 1)"
+                      >下一页</NButton
+                    >
+                  </div>
+                </div>
+              </NCard>
+            </div>
           </template>
           <NotificationSettings
             v-else-if="page === 'notifications'"

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
+import { canonicalApprovalOrigin } from "../shared/approval-links.mjs";
 import {
   NCard,
   NAlert,
@@ -46,6 +47,8 @@ const rows = ref([]),
   chat = ref(""),
   barkMode = ref("custom"),
   server = ref(""),
+  linkOn = ref(false),
+  linkOrigin = ref(""),
   busy = ref(false),
   loading = ref(true),
   msg = ref(""),
@@ -64,6 +67,9 @@ const dirty = computed(
     !!chat.value ||
     !!server.value ||
     changedMode.value ||
+    (p.value === "bark" &&
+      (linkOn.value ? linkOrigin.value : null) !==
+        (current.value?.linkOrigin || null)) ||
     enabled.value !== !!current.value?.enabled,
 );
 const labels = {
@@ -76,6 +82,11 @@ function reset() {
   key.value = "";
   server.value = "";
   barkMode.value = current.value?.barkMode || "custom";
+  linkOn.value = !!current.value?.linkOrigin;
+  linkOrigin.value =
+    current.value?.linkOrigin ||
+    canonicalApprovalOrigin(window.location.origin) ||
+    "";
   chat.value = "";
   confirmClear.value = false;
 }
@@ -107,6 +118,13 @@ async function act(op) {
   const body = { provider, op, rev: row.rev };
   if (op === "save") {
     body.enabled = enabled.value;
+    if (provider === "bark") {
+      if (linkOn.value && !canonicalApprovalOrigin(linkOrigin.value)) {
+        error.value = "请填写完整、公开的 HTTPS 管理站点域名，不带路径或参数。";
+        return;
+      }
+      body.linkOrigin = linkOn.value ? linkOrigin.value : null;
+    }
     if (
       provider === "bark" &&
       (key.value || server.value || changedMode.value)
@@ -180,7 +198,8 @@ async function act(op) {
   <NCard :bordered="false" class="section-card">
     <template #header>通知设置</template>
     <p class="security-footnote">
-      可同时启用多个渠道。新申请只触发提醒，不会自动批准；请从自己的书签打开管理页。
+      可同时启用多个渠道。新申请只触发提醒，不会自动批准。Bark
+      可选点击通知导航；其他渠道请从自己的书签打开管理页。
     </p>
     <div class="notify-choices" aria-label="选择通知渠道">
       <NButton
@@ -216,7 +235,10 @@ async function act(op) {
               v-model:value="barkMode"
               :disabled="frozen"
               name="bark-service"
-              @update:value="server = ''"
+              @update:value="
+                server = '';
+                linkOn = false;
+              "
             >
               <NRadio value="custom" data-testid="bark-custom">自建服务</NRadio>
               <NRadio value="official" data-testid="bark-official"
@@ -248,6 +270,32 @@ async function act(op) {
                 ? "只发到自建服务，不会回退到官方。地址不要带设备 Key 或 /push；修改时请同时填写地址和 Key。"
                 : "仅在此模式使用 api.day.app；请填写在官方服务注册的设备 Key。"
             }}
+          </p>
+          <NCheckbox
+            v-model:checked="linkOn"
+            :disabled="frozen"
+            data-testid="bark-approval-link"
+          >
+            点击通知打开对应审批页
+          </NCheckbox>
+          <NFormItem v-if="linkOn" label="管理站点 HTTPS 地址">
+            <NInput
+              v-model:value="linkOrigin"
+              :disabled="frozen"
+              placeholder="https://gateway.example.com"
+              :input-props="{
+                'data-testid': 'bark-link-origin',
+                autocomplete: 'off',
+                spellcheck: false,
+                autocapitalize: 'none',
+                inputmode: 'url',
+              }"
+            />
+          </NFormItem>
+          <p v-if="linkOn" class="security-footnote">
+            启用后，当前管理入口路径（包括自定义路径）与申请记录 ID
+            将发送给你选定的 Bark
+            服务。请仅在信任该服务时开启。链接不含密码或授权凭证，必须登录后才能查看和批准。
           </p>
         </template>
         <NFormItem :label="spec[p].label"

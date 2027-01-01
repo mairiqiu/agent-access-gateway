@@ -2,12 +2,12 @@
 
 在管理页打开 **通知设置**（手机点左上角菜单，再选「通知设置」）。可同时使用以下四种独立渠道，每种可保存一个接收目标。不需要为每个渠道设置 Cloudflare Secret。没有已有配置时全部关闭；保存设置不会发送消息。
 
-| 渠道 | 在管理页填写 | 消息发到哪里 |
-|---|---|---|
-| [Bark](https://github.com/Finb/Bark) | 选「自建服务」，填服务器地址和该服务的 **设备 Key** | 只向所选服务器发送，不回退到官方服务 |
-| [Telegram](https://core.telegram.org/bots/api#sendmessage) | Bot Token 和数字 Chat ID；在私聊中先向自己的 Bot 发 /start | 所选会话；不想别人看到提醒就用自己的私聊而非群组 |
-| [PushPlus](https://www.pushplus.plus/doc/guide/api.html) | 推送 Token | 该 Token 的接收端 |
-| [Server酱 Turbo](https://sct.ftqq.com/docs/getting-started/sendkey/) | 以 SCT 开头的 Turbo SendKey | 该 SendKey 绑定的接收端；不支持 Max 和旧版 3 |
+| 渠道                                                                 | 在管理页填写                                               | 消息发到哪里                                     |
+| -------------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------ |
+| [Bark](https://github.com/Finb/Bark)                                 | 选「自建服务」，填服务器地址和该服务的 **设备 Key**        | 只向所选服务器发送，不回退到官方服务             |
+| [Telegram](https://core.telegram.org/bots/api#sendmessage)           | Bot Token 和数字 Chat ID；在私聊中先向自己的 Bot 发 /start | 所选会话；不想别人看到提醒就用自己的私聊而非群组 |
+| [PushPlus](https://www.pushplus.plus/doc/guide/api.html)             | 推送 Token                                                 | 该 Token 的接收端                                |
+| [Server酱 Turbo](https://sct.ftqq.com/docs/getting-started/sendkey/) | 以 SCT 开头的 Turbo SendKey                                | 该 SendKey 绑定的接收端；不支持 Max 和旧版 3     |
 
 **自建 Bark：** 在 iPhone 的 Bark 应用中确认已注册到自己的服务器。比如 Bark 显示 `https://bark.example.com/my-device-key`，服务器地址填 `https://bark.example.com`，设备 Key 单独填最后一段。支持简单反代路径，如 `https://notify.example.com/bark`，自动在地址后添加 `/push`；不要粘贴带 Key、`/push` 或查询参数的完整推送链接。服务器需要 Cloudflare Worker 可访问的、证书有效的公网 HTTPS 域名（443 或 2053/2083/2087/2096/8443）。不要填局域网 IP。保存前后不回显地址或 Key；修改目标时须重新提供配套的地址和 Key，勾选开关不会改动原值。新配置默认自建；已有官方配置保持原样，只有明确选择官方模式才切回。服务端不会重定向或回退到其他推送服务。此设置改变 Bark 接收服务，并不替换 iOS 的 APNs 投递。
 
@@ -27,3 +27,7 @@
 **自动化验证。** `npm test` 的通知测试在真正的本地 workerd、D1、带自定义管理路径的管理员会话中运行；只向模拟服务商请求，验证权限和四种渠道的成功/失败、停用、限频、重复请求及审计。浏览器测试覆盖桌面/手机布局和测试按钮。真实手机接收由你在配置渠道后点测试验证；测试中无需提供真实凭据。
 
 设备登记通知仅在通过匹配码、原子配对限流且真正创建待审批行后发送；错误码、同一 proof 的重试、淘汰或批准均不触发新通知。内容无设备名、匹配码、指纹或管理路径。
+
+### 可选：点击 Bark 通知定位审批
+
+在通知设置的 Bark 渠道勾选「点击通知打开对应审批页」，核对管理站点 HTTPS 地址（默认当前 HTTPS 源，只填域名），并保存。不需要重新填写已有服务器或设备 Key。默认关闭；开启后，你选择的 Bark 服务将收到管理入口路径（包括自定义 ADMIN_PATH）和非秘密、类型限定的申请记录 ID。只应向可信服务开启。通知正文仍不含设备名、Agent 名、密码、匹配码或审批凭证。点通知仅导航；未登录先按原保护登录，然后高亮对应待审批记录。已处理/过期的链接显示提示，不改变授权状态；批准仍需要本人操作。其他渠道保持纯文字通知，测试消息链接只打开管理页。

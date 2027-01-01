@@ -1,3 +1,4 @@
+import { validFocus } from "../shared/approval-links.mjs";
 import {
   fifoStatements,
   pairDecision,
@@ -6,6 +7,7 @@ import {
   pairSettings,
   pairSettingsSQL,
   pairStateSQL,
+  pairSelectSQL,
 } from "./pairing.mjs";
 import { pendingDeviceLimit } from "./limits.mjs";
 import { runMaintenance, removeDisabledDevice } from "./retention.mjs";
@@ -80,6 +82,7 @@ const authPaths = new Set([
 ]);
 const managementPaths = new Set([
   "/admin/notifications",
+  "/admin/focus",
   "/admin/state",
   "/admin/agent",
   "/admin/enable",
@@ -235,6 +238,10 @@ const login =
   "SELECT 1 FROM grants l WHERE l.action='login' AND l.agent=g.agent AND l.device=g.device AND l.state='allowed' AND l.until>unixepoch() AND l.id=g.parent";
 const enabled =
   "EXISTS(SELECT 1 FROM agents a WHERE a.id=g.agent AND a.enabled=1) AND EXISTS(SELECT 1 FROM devices d WHERE d.id=g.device AND d.enabled=1 AND d.cred_hash IS NOT NULL)";
+const grantSelectSQL = `SELECT g.id,g.agent,g.device,g.action,g.state,g.created,g.until,g.result,
+ d.enabled AS device_enabled,d.cred_hash IS NOT NULL AS device_enrolled,a.enabled AS agent_enabled
+ FROM grants g JOIN devices d ON d.id=g.device JOIN agents a ON a.id=g.agent`;
+
 async function route(req, env, ctx) {
   const url = new URL(req.url),
     requestPath = url.pathname,
@@ -299,6 +306,21 @@ async function route(req, env, ctx) {
     await requireOwner(req, env, db, origin, m !== "GET");
     if (p === "/admin/notifications" && m === "GET")
       return send(await notificationSettings(db, env));
+    if (m === "GET" && p === "/admin/focus") {
+      const kind = url.searchParams.get("kind"),
+        id = url.searchParams.get("id");
+      if (url.searchParams.size !== 2 || !validFocus(kind, id))
+        fail(400, "invalid focus");
+      const sql =
+        kind === "pair"
+          ? pairSelectSQL +
+            " WHERE id=? AND state='pending' AND until>unixepoch()"
+          : grantSelectSQL +
+            " WHERE g.id=? AND g.state='pending' AND g.until>unixepoch()";
+      // Pure read, after owner authentication. A stale link never creates or
+      // changes a request, and the ID is not a capability.
+      return send({ record: (await one(sql, id)) || null });
+    }
     if (m === "GET" && p === "/admin/state") {
       const cap = pendingDeviceLimit(env);
       const before = await one(
@@ -314,27 +336,54 @@ async function route(req, env, ctx) {
         url.searchParams.get("devices") === "enrolled"
           ? " WHERE cred_hash IS NOT NULL"
           : "";
+      const pairView = url.searchParams.get("pairView");
+      if (pairView !== null && !["pending", "trusted"].includes(pairView))
+        fail(400, "invalid pair view");
+      const pairWhere =
+        pairView === "pending"
+          ? " WHERE state='pending' AND until>unixepoch()"
+          : pairView === "trusted"
+            ? " WHERE state='approved' AND until>unixepoch()"
+            : "";
+      const pairQuery = pairView
+        ? pairSelectSQL +
+          pairWhere +
+          " ORDER BY created DESC,rowid DESC LIMIT 100 OFFSET ?"
+        : pairStateSQL;
       const [a, d, g, e, pairs, pairing, counts] = await db.batch([
         db.prepare("SELECT id,pub,enabled FROM agents ORDER BY id LIMIT 100"),
         q(
           `SELECT id,enabled,cred_hash IS NOT NULL AS enrolled FROM devices${deviceFilter} ORDER BY id LIMIT 100 OFFSET ?`,
           pageOffset(url, "devicePage"),
         ),
-        db.prepare(`SELECT g.id,g.agent,g.device,g.action,g.state,g.created,g.until,g.result,
-          d.enabled AS device_enabled,d.cred_hash IS NOT NULL AS device_enrolled,a.enabled AS agent_enabled
-          FROM grants g JOIN devices d ON d.id=g.device JOIN agents a ON a.id=g.agent
-          ORDER BY g.created DESC,g.rowid DESC LIMIT 100`),
+        db.prepare(
+          grantSelectSQL + " ORDER BY g.created DESC,g.rowid DESC LIMIT 100",
+        ),
         db.prepare(
           "SELECT seq,at,kind,subject,detail FROM events ORDER BY seq DESC LIMIT 100",
         ),
-        q(pairStateSQL, pageOffset(url, "pairPage")),
+        q(pairQuery, pageOffset(url, "pairPage")),
         db.prepare(pairSettingsSQL),
         db.prepare(`SELECT (SELECT count(*) FROM devices${deviceFilter}) AS devices,
           (SELECT count(*) FROM device_pairs) AS pairs,
+          (SELECT count(*) FROM device_pairs${pairWhere}) AS visiblePairs,
+          (SELECT count(*) FROM device_pairs WHERE state='approved' AND until>unixepoch()) AS trustedPairs,
           (SELECT count(*) FROM device_pairs WHERE state='pending' AND until>unixepoch()) AS pendingPairs`),
       ]);
+      const historicalPairs =
+        pairView === "pending"
+          ? (
+              await db
+                .prepare(
+                  pairSelectSQL +
+                    " WHERE state NOT IN ('pending','approved') OR until<=unixepoch() ORDER BY created DESC,rowid DESC LIMIT 100",
+                )
+                .all()
+            ).results
+          : [];
       ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
       return send({
+        historicalPairs,
         agents: a.results,
         devices: d.results,
         requests: g.results,
@@ -355,7 +404,7 @@ async function route(req, env, ctx) {
     if (p === "/admin/pair-settings") return pairSettings(db, b, send);
     if (p === "/admin/device-remove") return removeDisabledDevice(db, b, send);
     if (p === "/admin/notifications")
-      return send(await changeNotification(db, env, b));
+      return send(await changeNotification(db, env, b, consolePath));
     if (p === "/admin/agent") {
       const id = validName(b.id);
       const key = String(b.pub || "")
@@ -416,9 +465,13 @@ async function route(req, env, ctx) {
   if (!adminConfigured(env)) fail(503, "authorization center locked");
   const b = await body(req);
   if (p === "/api/pair/request")
-    return pairRequest(db, req, env, origin, b, send, () => {
+    return pairRequest(db, req, env, origin, b, send, (id) => {
       ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
-      ctx.waitUntil(notifyPending(db, env).catch(() => {}));
+      ctx.waitUntil(
+        notifyPending(db, env, consolePath, { kind: "pair", id }).catch(
+          () => {},
+        ),
+      );
     });
   if (p === "/api/pair/poll") return pairPoll(db, origin, b, send);
   if (p === "/api/challenge")
@@ -485,7 +538,11 @@ async function route(req, env, ctx) {
       fail(409, "already pending, rate limited, or login approval required");
     if (r[1].meta.changes) {
       ctx.waitUntil(runMaintenance(db, env).catch(() => {}));
-      ctx.waitUntil(notifyPending(db, env).catch(() => {}));
+      ctx.waitUntil(
+        notifyPending(db, env, consolePath, { kind: "grant", id }).catch(
+          () => {},
+        ),
+      );
     }
     return send(ready, r[1].meta.changes ? 201 : 200);
   }

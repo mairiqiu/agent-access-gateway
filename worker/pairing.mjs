@@ -105,9 +105,12 @@ const rowById = (db, id, origin) =>
     id,
     origin,
   );
-export const pairStateSQL = `SELECT id,device,os,arch,
+export const pairSelectSQL = `SELECT id,device,os,arch,
  CASE WHEN state IN ('pending','approved') AND until<=unixepoch() THEN 'expired' ELSE state END AS state,
- created,until FROM device_pairs
+ created,until FROM device_pairs`;
+export const pairStateSQL =
+  pairSelectSQL +
+  `
  ORDER BY CASE WHEN state IN ('pending','approved') AND until>unixepoch() THEN 0 ELSE 1 END,created DESC,rowid DESC LIMIT 100 OFFSET ?`;
 
 export const pairSettingsSQL =
@@ -343,7 +346,8 @@ export async function pairRequest(db, req, env, origin, b, send, onPending) {
   }
   if (row.device !== b.device || row.os !== b.os || row.arch !== b.arch)
     fail(409);
-  if (created.meta.changes && row.state === "pending" && onPending) onPending();
+  if (created.meta.changes && row.state === "pending" && onPending)
+    onPending(id);
   return send(
     presented(row),
     created.meta.changes && row.state === "pending" ? 201 : 200,
