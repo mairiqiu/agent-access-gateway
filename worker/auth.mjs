@@ -132,7 +132,7 @@ export async function requireOwner(req, env, db, origin, write = false) {
 // Cloudflare sets CF-Connecting-IP at the public edge. Never trust user
 // supplied X-Forwarded-For/X-Real-IP. Absent/malformed sources share a bucket.
 // Group IPv6 by /64 to stop trivial evasion by changing the interface suffix.
-function sourceIP(req) {
+export function sourceIP(req) {
   const raw = req.headers.get("CF-Connecting-IP") || "";
   if (!raw || raw.length > 64 || !/^[0-9A-Fa-f:.]+$/.test(raw))
     return "unknown";

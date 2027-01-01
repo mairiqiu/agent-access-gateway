@@ -1,13 +1,13 @@
 {
   "name": "agent-access-gateway",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local",
     "db:local": "wrangler d1 migrations apply DB --local",
-    "format:check": "prettier --check worker/index.js worker/auth.mjs worker/ui.mjs scripts/*.mjs test/*.mjs web/*.vue web/*.js web/*.css web/*.html",
+    "format:check": "prettier --check worker/index.js worker/auth.mjs worker/notifications.mjs worker/pairing.mjs worker/limits.mjs worker/retention.mjs worker/ui.mjs scripts/*.mjs test/*.mjs web/*.vue web/*.js web/*.css web/*.html",
     "build:ui": "node scripts/build-ui.mjs",
     "pretest": "npm run build:ui",
     "predev": "npm run build:ui",

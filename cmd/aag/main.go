@@ -362,43 +362,45 @@ func enroll(args []string, in io.Reader, out io.Writer) error {
 	if token == "" || strings.ContainsAny(token, "\r\n\x00 ") {
 		return errors.New("provide one enrollment code on stdin")
 	}
-	if e = checkConfigPath(configPath(), true); e != nil {
-		return e
-	}
-	_, e = os.Lstat(configPath())
-	if errors.Is(e, os.ErrNotExist) {
-		raw := make([]byte, 32)
-		if _, e = rand.Read(raw); e != nil {
+	return legacyEnrollmentLock(func() error {
+		if e = checkConfigPath(configPath(), true); e != nil {
 			return e
 		}
-		candidate := cfg{c.origin, *d, base64.RawURLEncoding.EncodeToString(raw)}
-		if e = writeConfig(configPath(), candidate); e != nil && !errors.Is(e, os.ErrExist) {
+		_, e = os.Lstat(configPath())
+		if errors.Is(e, os.ErrNotExist) {
+			raw := make([]byte, 32)
+			if _, e = rand.Read(raw); e != nil {
+				return e
+			}
+			candidate := cfg{c.origin, *d, base64.RawURLEncoding.EncodeToString(raw)}
+			if e = writeConfig(configPath(), candidate); e != nil && !errors.Is(e, os.ErrExist) {
+				return e
+			}
+		} else if e != nil {
 			return e
 		}
-	} else if e != nil {
-		return e
-	}
-	x, _, e := load()
-	if e != nil {
-		return e
-	}
-	if x.Device != *d || x.Origin != c.origin {
-		return errors.New("existing credential is bound to another device/origin; refusing overwrite")
-	}
-	var ack struct{ Ok bool }
-	n, e := c.post("/api/enroll", map[string]string{"device": *d, "token": token, "credential": x.Credential}, "", &ack)
-	if e != nil {
-		return e
-	}
-	if (n != 200 && n != 201) || !ack.Ok {
-		return errors.New("enrollment rejected")
-	}
-	fmt.Fprintln(out, "device enrolled")
-	return nil
+		x, _, e := load()
+		if e != nil {
+			return e
+		}
+		if x.Device != *d || x.Origin != c.origin {
+			return errors.New("existing credential is bound to another device/origin; refusing overwrite")
+		}
+		var ack struct{ Ok bool }
+		n, e := c.post("/api/enroll", map[string]string{"device": *d, "token": token, "credential": x.Credential}, "", &ack)
+		if e != nil {
+			return e
+		}
+		if (n != 200 && n != 201) || !ack.Ok {
+			return errors.New("enrollment rejected")
+		}
+		fmt.Fprintln(out, "device enrolled")
+		return nil
+	})
 }
 func run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: aag request|install|enroll|lookup|read-status|execute-one|version")
+		return errors.New("usage: aag request|install|register|enroll|lookup|read-status|execute-one|version")
 	}
 	switch args[0] {
 	case "install":
@@ -407,6 +409,8 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return request(args[1:], out)
 	case "lookup":
 		return lookup(args[1:], out)
+	case "register":
+		return register(args[1:], in, out)
 	case "enroll":
 		return enroll(args[1:], in, out)
 	case "execute-one":
@@ -414,7 +418,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 	case "read-status":
 		return readStatus(args[1:], out)
 	case "version":
-		fmt.Fprintln(out, "aag 0.1.0")
+		fmt.Fprintln(out, "aag 0.2.0")
 		return nil
 	}
 	return errors.New("unknown command")

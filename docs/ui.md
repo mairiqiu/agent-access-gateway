@@ -1,17 +1,17 @@
 # 管理端 UI（Vue 3 + Naive UI）
 
-管理页使用 Vue 3.5 与 Naive UI 2.45 的真实组件，不是静态模板截图或手写组件模拟。白色侧栏、顶栏、浅灰工作区与蓝色强调色参考 Soybean Admin 的中后台风格；手机端将四个主入口放到底部导航。默认是授权审批，分开待审批与历史许可；设备、Agent 和审计是独立页面。会显示权限边界、有效期、状态、加载/失败/空状态。审批、拒绝、撤销及启停身份/设备都有确认窗口，并在窗口中指出具体目标、能力以及撤销的边界。
+管理页使用 Vue 3.5 与 Naive UI 2.45 的真实组件，不是静态模板截图或手写组件模拟。白色侧栏、顶栏、浅灰工作区与蓝色强调色参考 Soybean Admin 的中后台风格；手机端将五个主入口放到底部导航。默认是授权审批，分开待审批与历史许可；设备、Agent、通知和审计是独立页面。会显示权限边界、有效期、状态、加载/失败/空状态。审批、拒绝、撤销及启停身份/设备都有确认窗口，并在窗口中指出具体目标、能力以及撤销的边界。
 
 ## 使用和边界
 
 - 登录仍只输入你在 Cloudflare Worker 面板设置的 `ADMIN_PASSWORD`。未配置时锁定，不提供注册或修改密码。公开根路径仅显示 Welcome，管理 UI 默认 /console；可在 Worker 面板设置私有 ADMIN_PATH，不能以此替代密码。旧管理地址不重定向。
-- 不把管理员 Cookie 或 CSRF 写进 LocalStorage/SessionStorage；继续使用服务端会话与同源请求。设备一次性注册码只在创建后短时展示，离开弹窗、退出或过期后清除，复制需要明确点击。
+- 不把管理员 Cookie 或 CSRF 写进 LocalStorage/SessionStorage；继续使用服务端会话与同源请求。设备信任页匹配码不回显、不存浏览器，不拼入 CLI 命令；待审批身份展示公开指纹，需核对后确认。已批准等待领取与已登记设备独立展示。旧一次性注册码仅明确兼容入口短时展示。
 - 新界面沿用现有 Worker/D1 接口、设备 CLI 签名申请及 OpenSSH 端策略。预览中的设备、用户、审批均使用测试夹具数据，不会进入生产。
 - **权限不因换界面而扩大。** v0.1 仍只提供已批准的固定 SSH 状态查询；另行批准的 root-status 仍是本机执行器固定 `/usr/bin/id -u` 示范。没有任意远程 shell、无密码 sudo、ADB 或 Cloud Phone 的全部操作授权。
 
 ## 构建与 CSP
 
-`npm run build:ui` 使用 Vite 预编译 Vue 模板并树摇 Naive UI 组件，输出本地 JavaScript 和 CSS，再生成 `worker/ui.generated.mjs`。Worker 仅在管理前缀下提供同源的 `/ui.js`、`/ui.css` 和 HTML；没有第三方 CDN、远程字体、外部统计脚本；JavaScript 产物附带 Vite 收集的实际打包依赖许可声明。生成产物不提交，每次 GitHub Actions 从锁定版本的依赖构建。普通部署保留原来 ADMIN_PASSWORD Secret，数据库不改变。
+`npm run build:ui` 使用 Vite 预编译 Vue 模板并树摇 Naive UI 组件，输出本地 JavaScript 和 CSS，再生成 `worker/ui.generated.mjs`。Worker 仅在管理前缀下提供同源的 `/ui.js`、`/ui.css` 和 HTML；没有第三方 CDN、远程字体、外部统计脚本；JavaScript 产物附带 Vite 收集的实际打包依赖许可声明。生成产物不提交，每次 GitHub Actions 从锁定版本的依赖构建。普通部署保留原来 ADMIN_PASSWORD Secret，通知设置使用增量数据库迁移，不会重建原有数据。
 
 Naive UI 的 CSS-render 会动态生成 style 元素。为避免弱化 CSP，每次返回 HTML 时 Worker 生成独立的随机 **样式 nonce**；构建工具只对锁定依赖中唯一、已核对的 style 创建辅助函数附加这个 nonce，依赖升级造成结构不匹配则直接构建失败。script-src 仍为 self，CSP **没有 unsafe-inline 或 unsafe-eval**。API 响应也继续使用原安全头。
 

@@ -212,6 +212,7 @@ for (const consolePath of previewRequested
         : await import("playwright-core");
       const dir = await mkdtemp(path.join(os.tmpdir(), "aag-ui-e2e-"));
       let chrome, mf, context, db;
+      const notificationCalls = [];
       const calls = [],
         errors = [],
         external = [];
@@ -225,6 +226,13 @@ for (const consolePath of previewRequested
               : {
                   ADMIN_PATH: { type: "text", value: consolePath },
                 },
+            async (req) => {
+              notificationCalls.push({
+                host: new URL(req.url).hostname,
+                body: await req.text(),
+              });
+              return Response.json({ code: 200, ok: true });
+            },
           );
           origin = (await mf.ready).origin;
           assert.equal(new URL(origin).hostname, "127.0.0.1");
@@ -328,6 +336,38 @@ for (const consolePath of previewRequested
           ),
           false,
         );
+        // A local-only real-browser round trip using an outbound provider mock.
+        // Never save credentials or send messages on a cloud preview.
+        if (!previewOrigin) {
+          await nav(page, "notifications");
+          for (const p of ["telegram", "pushplus", "serverchan", "bark"])
+            await id(page, "notify-select-" + p).click();
+          const saved = secret();
+          await id(page, "notify-key").fill(saved);
+          await id(page, "notify-enabled").click();
+          assert.equal(
+            (
+              await responseTo(page, "/admin/notifications", () =>
+                id(page, "notify-save").click(),
+              )
+            ).status(),
+            200,
+          );
+          await visible(id(page, "notify-feedback"));
+          assert.equal(await id(page, "notify-key").inputValue(), "");
+          assert.equal(notificationCalls.length, 0);
+          assert.equal(
+            (
+              await responseTo(page, "/admin/notifications", () =>
+                id(page, "notify-test").click(),
+              )
+            ).status(),
+            200,
+          );
+          assert.equal(notificationCalls.length, 1);
+          assert.equal(notificationCalls[0].host, "api.day.app");
+          assert.equal(JSON.parse(notificationCalls[0].body).device_key, saved);
+        }
         // Register an ephemeral OpenSSH identity from this fixture only.
         const key = path.join(dir, "fixture-key");
         await ok(
@@ -349,36 +389,112 @@ for (const consolePath of previewRequested
         );
         await visible(id(page, "agent-demo-agent"));
         await nav(page, "devices");
-        async function addDevice(name) {
+        assert(
+          (await id(page, "pairing-status").innerText()).includes("未启用"),
+        );
+        const joinCode = secret();
+        await id(page, "pair-settings").click();
+        await id(page, "pair-code").fill(joinCode);
+        await id(page, "pair-save").click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(
+          (
+            await responseTo(page, "/admin/pair-settings", () =>
+              id(page, "confirm-action").click(),
+            )
+          ).status(),
+          200,
+        );
+        await hidden(id(page, "confirm-action"));
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="pairing-status"]')
+              ?.innerText === "已启用",
+        );
+        assert.equal(
+          await page.evaluate(
+            (code) =>
+              [
+                ...Object.values(localStorage),
+                ...Object.values(sessionStorage),
+              ].some((s) => s.includes(code)),
+            joinCode,
+          ),
+          false,
+        );
+        async function addDevice(name, allow = true) {
           await id(page, "device-add").click();
-          await id(page, "device-id").fill(name);
-          const res = await responseTo(page, "/admin/device", () =>
-            id(page, "device-save").click(),
-          );
-          assert.equal(res.status(), 201);
-          const { token } = await res.json();
-          await visible(id(page, "enrollment-code"));
+          await id(page, "device-command-name").fill(name);
+          const command = await id(page, "device-register-command").innerText();
           assert(
-            (await id(page, "enrollment-code").innerText()).includes(token),
-            "one-time enrollment shown to owner",
+            command.includes("register") &&
+              command.includes(name) &&
+              command.includes(origin),
           );
+          assert(!command.includes(joinCode));
+          await id(page, "device-command-close").click();
           const env = { AAG_FIXTURE_CONFIG: path.join(dir, name + ".json") };
-          await ok(
-            run(
-              binary,
-              ["enroll", "--origin", origin, "--device", name],
-              env,
-              token + "\n",
-            ),
+          const args = [
+            "register",
+            "--origin",
+            origin,
+            "--device",
+            name,
+            "--wait=0",
+            "--code-stdin",
+          ];
+          const submitted = await ok(run(binary, args, env, joinCode + "\n"));
+          const pair = /fingerprint: SHA256:([a-f0-9]{64})/.exec(
+            submitted,
+          )?.[1];
+          assert(pair, "CLI emits local fingerprint");
+          assert(!submitted.includes(joinCode));
+          await assert.rejects(readFile(env.AAG_FIXTURE_CONFIG, "utf8"), {
+            code: "ENOENT",
+          });
+          await id(page, "refresh").click();
+          const row = id(page, "device-pair-" + pair);
+          await visible(row);
+          assert((await row.innerText()).includes("SHA256:" + pair));
+          await row.getByTestId(allow ? "pair-allow" : "pair-deny").click();
+          await visible(id(page, "confirm-action"));
+          assert(
+            (await page.locator("body").innerText()).includes("SHA256:" + pair),
           );
-          await id(page, "enrollment-close").click();
-          await hidden(id(page, "enrollment-code"));
+          assert.equal(
+            (
+              await responseTo(page, "/admin/pair-decision", () =>
+                id(page, "confirm-action").click(),
+              )
+            ).status(),
+            200,
+          );
+          await hidden(id(page, "confirm-action"));
+          if (!allow) {
+            assert.notEqual((await run(binary, args, env)).code, 0);
+            await assert.rejects(readFile(env.AAG_FIXTURE_CONFIG, "utf8"), {
+              code: "ENOENT",
+            });
+            return env;
+          }
+          const claimed = await ok(run(binary, args, env));
+          assert(claimed.includes("device registered: " + name));
+          await assert.rejects(
+            readFile(env.AAG_FIXTURE_CONFIG + ".pending", "utf8"),
+            { code: "ENOENT" },
+          );
+          const data = JSON.parse(
+            await readFile(env.AAG_FIXTURE_CONFIG, "utf8"),
+          );
+          assert.match(data.credential, /^[A-Za-z0-9_-]{43}$/);
+          assert.notEqual(data.credential, joinCode);
           await id(page, "refresh").click();
           await visible(id(page, "device-" + name));
           return env;
         }
         const env = await addDevice("demo-vps");
         const second = await addDevice("demo-nas");
+        await addDevice("demo-denied", false);
         const lookup = (deviceEnv) =>
           run(binary, ["lookup", "agent", "ssh-ed25519", wire], deviceEnv);
         assert.notEqual((await lookup(env)).code, 0);
@@ -498,6 +614,16 @@ for (const consolePath of previewRequested
         );
         await decision(secondGrant, "deny", true);
         assert.notEqual((await lookup(second)).code, 0);
+        if (!previewOrigin) {
+          await nav(page, "notifications", true);
+          await visible(id(page, "notify-select-bark"));
+          assert(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth + 1,
+            ),
+          );
+          assert(notificationCalls.some((x) => x.body.includes("授权申请")));
+        }
         // Also exercise each manager's enable/disable confirmation on mobile,
         // and verify the underlying database state as opposed to only the badge.
         for (const [section, row, control, table, ident] of [
@@ -545,6 +671,47 @@ for (const consolePath of previewRequested
               );
           }
         }
+        await nav(page, "devices", true);
+        const disabledRow = id(page, "device-demo-nas");
+        await disabledRow.getByTestId("device-toggle").click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(
+          (
+            await responseTo(page, "/admin/enable", () =>
+              id(page, "confirm-action").click(),
+            )
+          ).status(),
+          200,
+        );
+        await hidden(id(page, "confirm-action"));
+        await disabledRow.getByTestId("device-remove").click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(
+          (
+            await responseTo(page, "/admin/device-remove", () =>
+              id(page, "confirm-action").click(),
+            )
+          ).status(),
+          200,
+        );
+        await hidden(disabledRow);
+        await id(page, "pair-disable").click();
+        await visible(id(page, "confirm-action"));
+        assert.equal(
+          (
+            await responseTo(page, "/admin/pair-settings", () =>
+              id(page, "confirm-action").click(),
+            )
+          ).status(),
+          200,
+        );
+        await hidden(id(page, "confirm-action"));
+        await visible(id(page, "device-demo-vps"));
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="pairing-status"]')
+              ?.innerText === "未启用",
+        );
         await nav(page, "audit", true);
         await page.waitForFunction(
           () =>
