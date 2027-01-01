@@ -122,7 +122,22 @@ async function visible(locator) {
 async function hidden(locator) {
   await locator.waitFor({ state: "hidden", timeout });
 }
+async function checkBrand(page) {
+  const brand = id(page, "brand-logo");
+  await visible(brand);
+  const base = new URL(page.url()).pathname.replace(/\/$/, "");
+  assert.equal(await brand.getAttribute("src"), base + "/logo.svg");
+  await page.waitForFunction(() => {
+    const logo = document.querySelector('[data-testid="brand-logo"]');
+    return logo?.complete && logo.naturalWidth > 0;
+  });
+  assert.equal(
+    await page.locator('link[rel="icon"]').getAttribute("href"),
+    base + "/favicon.svg",
+  );
+}
 async function checkLoginPage(page) {
+  await checkBrand(page);
   await visible(id(page, "login-password"));
   await visible(page.getByRole("heading", { name: "管理员登录", exact: true }));
   await visible(id(page, "login-submit"));
@@ -299,6 +314,34 @@ for (const consolePath of previewRequested
         await checkLoginPage(page);
         await hidden(id(page, "nav-approvals"));
         await snap(page, "login-desktop.png");
+        for (const width of [390, 320]) {
+          await page.setViewportSize({ width, height: 844 });
+          await checkLoginPage(page);
+          assert(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth + 1,
+            ),
+          );
+          await snap(page, "login-" + width + ".png");
+        }
+        await id(page, "theme-mode-toggle").click();
+        await page.waitForFunction(
+          () => document.documentElement.dataset.theme === "dark",
+        );
+        await checkBrand(page);
+        assert.equal(
+          await id(page, "brand-logo").evaluate(
+            (el) => getComputedStyle(el).backgroundColor,
+          ),
+          "rgb(255, 255, 255)",
+        );
+        await snap(page, "login-dark-320.png");
+        await id(page, "theme-mode-toggle").click();
+        await id(page, "theme-mode-toggle").click();
+        await page.waitForFunction(
+          () => document.documentElement.dataset.theme === "light",
+        );
+        await page.setViewportSize({ width: 1440, height: 980 });
         const login = async (pw) =>
           responseTo(page, "/auth/login", async () => {
             await id(page, "login-password").fill(pw);
@@ -310,6 +353,7 @@ for (const consolePath of previewRequested
         assert.equal((await login(password)).status(), 200);
         await visible(id(page, "nav-approvals"));
         await hidden(id(page, "login-password"));
+        await checkBrand(page);
         const browserSession = (await context.cookies()).find(
           (x) => x.name === "__Host-aag",
         );
@@ -881,6 +925,7 @@ for (const consolePath of previewRequested
         let sidebarBox = await mobileSidebar.boundingBox();
         assert(sidebarBox && sidebarBox.x < 2 && sidebarBox.width < 390);
         await visible(id(page, "mobile-nav-approvals"));
+        await checkBrand(page);
         await snap(page, "mobile-left-drawer.png");
         for (let i = 0; i < 12; i++) {
           await page.keyboard.press("Tab");

@@ -88,8 +88,17 @@ const ui =
   "\n*/\n" +
   bundled;
 const css = await readFile(resolve(out, "ui.css"), "utf8");
+const brandLogo = await readFile(
+  resolve(root, "web/assets/aag-logo.svg"),
+  "utf8",
+);
+const favicon = await readFile(
+  resolve(root, "web/assets/aag-favicon.svg"),
+  "utf8",
+);
 if (
   !home.includes('id="app"') ||
+  !home.includes('href="__AAG_ADMIN_PATH__/favicon.svg"') ||
   !home.includes('href="__AAG_ADMIN_PATH__/ui.css"') ||
   !home.includes('src="__AAG_ADMIN_PATH__/ui.js"')
 )
@@ -110,6 +119,8 @@ await writeFile(
     "export const home = " + JSON.stringify(home) + ";",
     "export const ui = " + JSON.stringify(ui) + ";",
     "export const css = " + JSON.stringify(css) + ";",
+    "export const brandLogo = " + JSON.stringify(brandLogo) + ";",
+    "export const favicon = " + JSON.stringify(favicon) + ";",
   ].join("\n") + "\n",
 );
 console.log(

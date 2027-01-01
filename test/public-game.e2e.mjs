@@ -86,6 +86,14 @@ test(
           const r = await p.goto(origin + "/");
           assert.equal(r.status(), 200);
           assert.equal(await p.title(), "Neon Swarm");
+          assert.equal(
+            await p
+              .locator(
+                'link[href*="logo"], link[href*="favicon"], img[src*="logo"]',
+              )
+              .count(),
+            0,
+          );
           const frame = await p
             .waitForEvent("framenavigated", {
               predicate: (f) => f.url().endsWith("/.arcade/neon"),

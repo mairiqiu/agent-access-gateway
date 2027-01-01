@@ -980,7 +980,13 @@ async function saveAgent() {
       @retry="syncAuth"
       @switch-theme="toggleMode"
     >
-      <template #logo><component :is="() => glyph('shield')" /></template>
+      <template #logo
+        ><img
+          class="aag-brand-logo"
+          data-testid="brand-logo"
+          :src="adminBase + '/logo.svg'"
+          alt=""
+      /></template>
     </LoginPage>
 
     <div v-else class="app-shell" data-testid="dashboard">
@@ -992,7 +998,13 @@ async function saveAgent() {
             :options="mobile ? mobileMenuOptions : menuOptions"
             @navigate="navigate"
           >
-            <template #logo><component :is="() => glyph('shield')" /></template>
+            <template #logo
+              ><img
+                class="aag-brand-logo"
+                data-testid="brand-logo"
+                :src="adminBase + '/logo.svg'"
+                alt=""
+            /></template>
           </GlobalSider>
         </template>
 

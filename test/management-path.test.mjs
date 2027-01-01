@@ -48,6 +48,9 @@ test("generic root and retired routes; custom console replaces default, keeps ap
       "/admin/state",
       "/ui.js",
       "/ui.css",
+      "/logo.svg",
+      "/favicon.svg",
+      "/favicon.ico",
       "/unknown",
       "/console-other",
     ])
@@ -66,7 +69,16 @@ test("generic root and retired routes; custom console replaces default, keeps ap
     const old = await loginOwner(get, origin, pw);
     const home = await get(origin + "/console");
     assert.equal(home.status, 200);
-    assert((await home.text()).includes('src="/console/ui.js"'));
+    const consoleHtml = await home.text();
+    assert(consoleHtml.includes('src="/console/ui.js"'));
+    assert(consoleHtml.includes('href="/console/favicon.svg"'));
+    assert.match(home.headers.get("Content-Security-Policy"), /img-src 'self'/);
+    for (const path of ["/logo.svg", "/favicon.svg"]) {
+      const logo = await get(origin + "/console" + path);
+      assert.equal(logo.status, 200);
+      assert.equal(logo.headers.get("Content-Type"), "image/svg+xml");
+      assert.match(await logo.text(), /fill="#111553"/);
+    }
     await mf.setOptions(options(pw, setting(custom)));
     assert.equal(await (await get(origin + "/")).text(), root);
     for (const route of [
@@ -74,6 +86,8 @@ test("generic root and retired routes; custom console replaces default, keeps ap
       "/console/",
       "/console/ui.js",
       "/console/ui.css",
+      "/console/logo.svg",
+      "/console/favicon.svg",
       "/console/auth/status",
       "/console/admin/state",
       "/auth/status",
@@ -87,12 +101,15 @@ test("generic root and retired routes; custom console replaces default, keeps ap
       const page = await html.text();
       assert(
         page.includes('href="' + custom + '/ui.css"') &&
-          page.includes('src="' + custom + '/ui.js"'),
+          page.includes('src="' + custom + '/ui.js"') &&
+          page.includes('href="' + custom + '/favicon.svg"'),
       );
       assert(!page.includes("__AAG_ADMIN_PATH__"));
     }
     assert.equal((await get(origin + custom + "/ui.js")).status, 200);
     assert.equal((await get(origin + custom + "/ui.css")).status, 200);
+    assert.equal((await get(origin + custom + "/logo.svg")).status, 200);
+    assert.equal((await get(origin + custom + "/favicon.svg")).status, 200);
     const guest = browser(get, origin, null, custom);
     const owner = browser(get, origin, old, custom);
     assert.deepEqual(await (await guest("/auth/status")).json(), {
@@ -174,6 +191,8 @@ test("missing password or malformed reserved ADMIN_PATH never exposes public log
       assert.equal(await (await get(origin + "/")).text(), root);
       await generic404(get, "/console");
       await generic404(get, "/console/auth/status");
+      await generic404(get, "/console/logo.svg");
+      await generic404(get, "/console/favicon.svg");
       await generic404(get, "/console/auth/login", { password: token() });
     }
   } finally {

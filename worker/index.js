@@ -17,7 +17,7 @@ import {
   notifyPending,
 } from "./notifications.mjs";
 import { publicGame } from "./game.mjs";
-import { home, ui, css } from "./ui.mjs";
+import { home, ui, css, brandLogo, favicon } from "./ui.mjs";
 import {
   authRoute,
   requireOwner,
@@ -277,7 +277,7 @@ async function route(req, env, ctx) {
             "Content-Security-Policy"
           ].replace(
             "style-src 'self'",
-            "style-src 'self' 'nonce-" + nonce + "'",
+            "style-src 'self' 'nonce-" + nonce + "'; img-src 'self'",
           ),
           "Content-Type": "text/html; charset=utf-8",
         },
@@ -288,6 +288,10 @@ async function route(req, env, ctx) {
     return str(ui, "application/javascript; charset=utf-8");
   if (m === "GET" && localPath === "/ui.css")
     return str(css, "text/css; charset=utf-8");
+  if (m === "GET" && localPath === "/logo.svg")
+    return str(brandLogo, "image/svg+xml");
+  if (m === "GET" && localPath === "/favicon.svg")
+    return str(favicon, "image/svg+xml");
   const isOwnerRoute =
     localPath !== null &&
     (authPaths.has(localPath) || managementPaths.has(localPath));
