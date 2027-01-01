@@ -1,0 +1,11 @@
+/bin/
+/aag
+/.cache-go/
+/.cache-mod/
+/.gopath/
+/runtimeassets/generated/crun-amd64
+/runtimeassets/generated/busybox
+/runtimeassets/generated/aag-guest
+/runtimeassets/generated/fdcheck
+/assets/
+/.artifacts/

@@ -1,0 +1,46 @@
+name: AAG Host isolated candidate acceptance
+on:
+  push:
+    branches: [feature/aag2-host]
+    paths:
+      - 'host/**'
+      - '.github/workflows/aag2-host.yml'
+permissions:
+  contents: read
+jobs:
+  host-modern:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - run: go test ./... && go vet ./...
+      - name: Real cgroup lifecycle on hosted VM
+        run: |
+          uname -a
+          CGO_ENABLED=0 go test -c -o /tmp/aag-cgroup.test ./internal/cgroup
+          sudo env AAG_HOST_VM_TEST=1 /tmp/aag-cgroup.test -test.v -test.run='^TestRealRevocation$'
+  kernel-510:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - name: Install guest test tools in disposable runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 debian-archive-keyring cpio
+      - name: Actual Debian Linux 5.10 kernel, offline QEMU guest
+        run: bash scripts/test-kernel-510.sh
