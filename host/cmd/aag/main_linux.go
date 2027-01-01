@@ -427,6 +427,7 @@ func doctor() error {
 	_, bb := runtimeassets.Busybox()
 	_, guest := runtimeassets.Guest()
 	fmt.Printf("embedded verified crun 1.32: %v; BusyBox: %v; guest client: %v\n", r == nil, bb == nil, guest == nil)
+	fmt.Printf("QA-only static C FD probe embedded: %t\n", runtimeassets.ProbeEmbedded())
 	var fs unix.Statfs_t
 	e = unix.Statfs("/sys/fs/cgroup", &fs)
 	fmt.Printf("cgroup v2: %t\n", e == nil && fs.Type == unix.CGROUP2_SUPER_MAGIC)

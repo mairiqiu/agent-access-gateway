@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "candidate_base": "7c68ac3cd34f75bbce1639fcf7664c1aeca688b0",
+  "redistribution_ready": false,
+  "scope": "source evidence and isolated private beta only",
+  "blockers": [
+    "Verify complete corresponding source of all static crun library objects and actual pinned release build, not just upstream source tarball and Nix derivation graph.",
+    "Verify exact Ubuntu BusyBox binary buildinfo and linked static libc/compiler/other library source versions and capture sources, patches and build scripts.",
+    "Review aggregate vs combined GPL/LGPL obligations, LGPL relinking/replacement and every dependency license, preserve originating MIT copyright; approve source archive and notices before any executable distribution."
+  ]
+}

@@ -26,3 +26,7 @@ and linked dependencies (including GPL/LGPL obligations), and reproducible
 build provenance. The integrated job tests byte-identical repeat binary builds on one disposable builder with pinned Go and embedded artifacts; this is not a claim of cross-distribution reproducibility. This branch deliberately does not publish a release.
 
 The fixture-only fdcheck probe is built from included scripts/fdcheck.c using the runner's static C library. No probe or composed executable is distributed by CI. Account for exact statically linked C library source and licenses before a downloadable release.
+
+## Separate release-readiness candidate
+
+See [release/README.md](release/README.md). The private beta build omits the QA-only static C executable. This branch's source audit remains explicitly blocked for redistribution and never uploads the binary.

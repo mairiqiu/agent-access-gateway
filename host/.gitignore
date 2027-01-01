@@ -9,3 +9,5 @@
 /runtimeassets/generated/fdcheck
 /assets/
 /.artifacts/
+
+/release/__pycache__/

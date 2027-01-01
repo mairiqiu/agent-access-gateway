@@ -33,3 +33,13 @@ func Busybox() ([]byte, error) {
 }
 func Guest() ([]byte, error)   { return fs.ReadFile("generated/aag-guest") }
 func FDProbe() ([]byte, error) { return fs.ReadFile("generated/fdcheck") }
+
+// ProbeEmbedded is only a QA artifact indicator, not a runtime authorization.
+func ProbeEmbedded() bool {
+	f, e := fs.Open("generated/fdcheck")
+	if e != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}

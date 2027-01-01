@@ -249,7 +249,7 @@ func rootfs(c Config) error {
 		return e
 	}
 	// Probe is accepted as a command only in the explicit disposable VM test.
-	if os.Getenv("AAG_HOST_VM_TEST") == "1" {
+	if os.Getenv("AAG_HOST_VM_TEST") == "1" && runtimeassets.ProbeEmbedded() {
 		probe, e := runtimeassets.FDProbe()
 		if e != nil {
 			return e

@@ -10,6 +10,7 @@ import (
 	"example.org/aag-host/internal/hostcfg"
 	"example.org/aag-host/internal/hub"
 	"example.org/aag-host/internal/sandbox"
+	"example.org/aag-host/runtimeassets"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
@@ -238,8 +239,12 @@ echo WORKSPACE_ONLY > /workspace/own`, filepath.Join(f, "private"), rid)
 	if e = test("actual crun UID/caps/seccomp/private no grants", nil, sh(proof), false, false); e != nil {
 		return e
 	}
-	if e = test("direct OCI initial FD checker", nil, []string{"/bin/fdcheck"}, false, false); e != nil {
-		return e
+	if runtimeassets.ProbeEmbedded() {
+		if e = test("direct OCI initial FD checker", nil, []string{"/bin/fdcheck"}, false, false); e != nil {
+			return e
+		}
+	} else {
+		fmt.Println("SKIP direct OCI FD checker: QA-only probe deliberately absent from private beta; prior QA binary has separate FD evidence")
 	}
 	target := "/aag/grants/" + rid
 	ro := []sandbox.Grant{{ResourceID: rid, Path: docs, Mode: hub.ReadOnly}}

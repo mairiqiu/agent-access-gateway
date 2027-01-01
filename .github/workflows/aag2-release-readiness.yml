@@ -1,0 +1,105 @@
+name: AAG2 source compliance readiness (no executable distribution)
+on:
+  push:
+    branches: [feature/aag2-release-readiness]
+permissions:
+  contents: read
+jobs:
+  private-beta-host-regression:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-release-readiness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - run: npm ci
+      - name: Verify fail-closed packaging gate and build private beta without C probe
+        working-directory: host
+        run: |
+          go test ./... && go vet ./...
+          set +e
+          python3 release/check-distribution.py
+          rc=$?
+          set -e
+          test "$rc" = 3
+          sudo apt-get update -qq
+          bash scripts/build-private-beta.sh
+      - name: Actual private beta systemd SSH Hub and bounded rollback/uninstall
+        run: bash host/scripts/test-install-hub-ssh.sh "$GITHUB_WORKSPACE"
+      # Deliberately NO artifact upload for aag or its embedded runtime binaries.
+  private-beta-kernel510:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-release-readiness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - name: Disposable VM only, no QA C probe in beta
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 debian-archive-keyring cpio
+          bash scripts/build-private-beta.sh
+          bash scripts/test-kernel-510.sh
+  primary-source-evidence:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-release-readiness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: host/go.mod, cache: false}
+      - name: Authenticate source tarballs, actual module sums, notices, exact Ubuntu source
+        run: bash host/release/collect-primary-sources.sh "$RUNNER_TEMP/aag-primary-sources"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: INCOMPLETE-aag-primary-source-evidence-only
+          path: ${{ runner.temp }}/aag-primary-sources/
+          retention-days: 7
+          if-no-files-found: warn
+  busybox-historical-source-evidence:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-release-readiness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Bind official BusyBox .buildinfo and static-link evidence to actual exact package
+        run: python3 host/release/audit-busybox-buildinfo.py "$RUNNER_TEMP/busybox-buildinfo"
+      - name: Obtain exact recorded historic static dependency source candidates
+        run: bash host/release/collect-busybox-static-source-candidates.sh "$RUNNER_TEMP/busybox-buildinfo" "$RUNNER_TEMP/busybox-static-sources"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: INCOMPLETE-busybox-exact-buildinfo-and-source-candidates
+          path: |
+            ${{ runner.temp }}/busybox-buildinfo/
+            ${{ runner.temp }}/busybox-static-sources/
+          retention-days: 7
+          if-no-files-found: warn
+  crun-nix-correspondence-evidence:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/aag2-release-readiness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Upstream exact pinned Nix graph and bounded private rebuild/source-candidate audit
+        run: timeout 1400 bash host/release/audit-crun-nix.sh "$RUNNER_TEMP/crun-nix-source-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: INCOMPLETE-crun-nix-source-provenance-only
+          path: ${{ runner.temp }}/crun-nix-source-evidence/
+          retention-days: 7
+          if-no-files-found: warn
