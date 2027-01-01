@@ -1,5 +1,5 @@
 {
-  "contract": "aag-hub/2.0-candidate.1",
+  "contract": "aag-hub/2.0-candidate.2",
   "pair": "POST /api/v2/pair : {name,public_key,matching_code} -> 202 {device_id,status,hub_public_key}; duplicate key idempotent (no expiry reset, revoked never reactivated).",
   "host": {
     "prefix": "POST /api/v2/host/",
@@ -65,6 +65,26 @@
           "expires_at",
           "status:consumed"
         ]
+      },
+      "outcome": {
+        "request": [
+          "session_id",
+          "kind:session|directory|command",
+          "subject_id",
+          "result",
+          "resource_id?",
+          "mode?",
+          "action?"
+        ],
+        "response": [
+          "session_id",
+          "kind",
+          "subject_id",
+          "result",
+          "recorded_at",
+          "status:recorded"
+        ],
+        "binding": "session/stopped (subject_id=session_id) only after authorized session revoked/expired; directory/mounted|removed (subject_id=request_id + immutable resource_id and mode) requires granted scope; command/completed|failed (subject_id=request_id + resource_id + fixture-stat action) requires already consumed. No arbitrary text, command output, client timestamps, or admin-written report. Retry with fresh nonce; identical fact is idempotent, contradictory final facts rejected. Terminal facts only may still be received from a known revoked device, conferring no authority."
       }
     }
   },
@@ -140,7 +160,9 @@
         "policy_id",
         "status",
         "expires_at",
-        "created_at"
+        "created_at",
+        "host_outcome|null",
+        "host_outcome_at|null"
       ],
       "requests": [
         "id",
@@ -156,7 +178,9 @@
         "mode",
         "status",
         "expires_at",
-        "created_at"
+        "created_at",
+        "host_outcome|null",
+        "host_outcome_at|null"
       ],
       "audit": [
         "id",

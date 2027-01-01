@@ -1,4 +1,5 @@
 // Portable Hub policy/domain layer. The adapter provides AtomicStore (store.d.ts), a clock and a notifier.
+import { recordOutcome } from "./outcome.mjs";
 import {
   fields,
   check,
@@ -36,8 +37,10 @@ const cols = {
   policies: "*",
   resources:
     "*,CASE WHEN kind='directory' THEN '/aag/grants/'||id END AS mount_path",
-  sessions: "*",
-  requests: "*",
+  sessions:
+    "id,device_id,agent_id,fingerprint,workspace,policy_id,status,expires_at,created_at,host_outcome,host_outcome_at",
+  requests:
+    "id,device_id,agent_id,session_id,policy_id,resource_id,kind,path,mount_path,action,mode,status,expires_at,created_at,host_outcome,host_outcome_at",
   audit:
     "cast(seq as text) AS id,kind,subject,detail,at*1000 AS at,device_id,agent_id,session_id,resource_id,mode,action",
 };
@@ -54,6 +57,7 @@ export class Hub {
       auditCap = 10000,
       auditDays = 30,
       pairHours = 24,
+      leaseSeconds = 30,
     } = {},
   ) {
     Object.assign(this, {
@@ -66,6 +70,12 @@ export class Hub {
       auditCap,
       auditDays,
       pairHours,
+      leaseMs:
+        (Number.isSafeInteger(leaseSeconds) &&
+        leaseSeconds >= 10 &&
+        leaseSeconds <= 30
+          ? leaseSeconds
+          : 30) * 1000,
     });
   }
   async limits() {
@@ -139,6 +149,10 @@ export class Hub {
     );
     const op = path.split("/").at(-1),
       schemas = {
+        outcome: [
+          ["session_id", "kind", "subject_id", "result"],
+          ["resource_id", "mode", "action"],
+        ],
         status: [[]],
         "key-check": [["fingerprint"]],
         "session-open": [["fingerprint"], ["resume_session_id"]],
@@ -168,27 +182,55 @@ export class Hub {
     check(Math.abs(t - p.issued_at) <= 30000, 403, "denied");
     check(
       dev.status === "trusted" ||
+        (op === "outcome" &&
+          dev.status === "revoked" &&
+          p.result !== "mounted") ||
         (op === "status" && dev.status === "pending" && dev.expires_at > t),
       403,
       "denied",
     );
-    await this.rate(
-      "host:" + p.device_id + (op === "lease" ? ":lease" : ""),
-      op === "lease" ? 240 : 100,
-      60000,
-    );
-    check(
-      await this.db.run(
-        "INSERT OR IGNORE INTO nonces(device_id,nonce,expires_at) VALUES(?,?,?)",
+    // Reuse durable replay rows as the per-host rolling lease limiter: an idle
+    // session does not write, and a valid lease no longer updates a second
+    // counter. Count all accepted signed operations, not just leases; this is
+    // stricter than the old 240 leases/minute budget. Admission and insert
+    // are atomic on the primary. Duplicate proofs never refresh nonce expiry.
+    if (op === "lease") {
+      const cap = 240,
+        recent = t + 5000;
+      const n = await this.db.run(
+        "INSERT OR IGNORE INTO nonces(device_id,nonce,expires_at) SELECT ?,?,? WHERE (SELECT count(*) FROM (SELECT 1 FROM nonces WHERE device_id=? AND expires_at>? LIMIT ?))<?",
         p.device_id,
         p.nonce,
         t + 65000,
-      ),
-      409,
-      "replay",
-    );
+        p.device_id,
+        recent,
+        cap,
+        cap,
+      );
+      if (!n) {
+        const seen = await this.db.one(
+          "SELECT nonce FROM nonces WHERE device_id=? AND nonce=?",
+          p.device_id,
+          p.nonce,
+        );
+        bad(seen ? 409 : 429, seen ? "replay" : "rate_limited");
+      }
+    } else {
+      await this.rate("host:" + p.device_id, 100, 60000);
+      check(
+        await this.db.run(
+          "INSERT OR IGNORE INTO nonces(device_id,nonce,expires_at) VALUES(?,?,?)",
+          p.device_id,
+          p.nonce,
+          t + 65000,
+        ),
+        409,
+        "replay",
+      );
+    }
     const base = { device_id: p.device_id, nonce: p.nonce };
     let out;
+    if (op === "outcome") out = await recordOutcome(this.db, p, t);
     if (op === "status") out = { status: dev.status };
     if (op === "key-check" || op === "session-open") {
       check(isFP(p.fingerprint));
@@ -220,12 +262,14 @@ export class Hub {
               `INSERT INTO sessions(id,device_id,agent_id,policy_id,fingerprint,workspace,status,expires_at,created_at)
    SELECT ?,p.device_id,p.agent_id,p.id,a.fingerprint,'a'||a.id,CASE p.effect WHEN 'allow' THEN 'active' ELSE 'pending' END,?+p.max_ttl_seconds*1000,?
    FROM policies p JOIN devices d ON p.device_id=d.id AND d.status='trusted' JOIN agents a ON p.agent_id=a.id AND a.status='enabled'
-   WHERE p.device_id=? AND p.agent_id=? AND p.kind='session' AND p.mode='shell' AND p.status='enabled' AND p.effect IN ('allow','ask') RETURNING *`,
+   WHERE p.device_id=? AND p.agent_id=? AND p.kind='session' AND p.mode='shell' AND p.status='enabled' AND p.effect IN ('allow','ask') AND (SELECT count(*) FROM sessions x WHERE x.device_id=p.device_id AND x.agent_id=p.agent_id AND x.status IN ('pending','active') AND x.expires_at>?)<8 AND (SELECT count(*) FROM sessions x WHERE x.device_id=p.device_id AND x.status IN ('pending','active') AND x.expires_at>?)<64 RETURNING *`,
               rand(),
               t,
               t,
               p.device_id,
               a.id,
+              t,
+              t,
             ),
           );
           if (s.status === "pending") await this.notify("session", s.id);
@@ -253,7 +297,7 @@ export class Hub {
             t,
           );
           out.lease_until = Math.min(
-            t + 30000,
+            t + this.leaseMs,
             s.expires_at,
             ...grants.map((g) => g.expires_at),
           );

@@ -82,6 +82,9 @@ function dbFor(env) {
 } // D1 binding without replicated sessions is primary-only.
 function opts(env) {
   return {
+    leaseSeconds: /^(?:1[0-9]|2[0-9]|30)$/.test(env.AAG_LEASE_SECONDS || "")
+      ? Number(env.AAG_LEASE_SECONDS)
+      : 30,
     pendingCap: pendingDeviceLimit(env),
     auditCap: auditLogLimit(env),
     auditDays: auditRetentionDays(env),
@@ -131,9 +134,20 @@ export default {
       if (old === "/admin/notifications") {
         const db = dbFor(env);
         await requireOwner(req, env, db, u.origin, m !== "GET");
-        if (m === "GET") return json(await notificationSettings(db, env));
+        if (m === "GET") return json(await notificationSettings(db, {}));
         check(m === "POST", 405);
-        return json(await changeNotification(db, env, await body(req), a));
+        const settings = await body(req);
+        if (
+          settings?.provider === "bark" &&
+          settings.credentials &&
+          !Object.hasOwn(settings.credentials, "server")
+        )
+          check(
+            settings.barkMode === "official",
+            400,
+            "explicit_bark_server_required",
+          );
+        return json(await changeNotification(db, {}, settings, a));
       }
       const admin = p.startsWith("/api/v2/admin/"),
         host = p.startsWith("/api/v2/host/");
@@ -151,9 +165,7 @@ export default {
         signer: !admin ? await signingService(env.AAG_HUB_SIGNING_KEY) : null,
         pairKey: isPairing ? await challengeKey(db) : null,
         notify: (kind, id) => {
-          ctx.waitUntil(
-            notifyPending(db, env, a, { kind, id }, approvalLinkV2),
-          );
+          ctx.waitUntil(notifyPending(db, {}, a, { kind, id }, approvalLinkV2));
         },
       });
       if (admin) {

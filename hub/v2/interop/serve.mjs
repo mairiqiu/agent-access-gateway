@@ -48,6 +48,7 @@ const files = [
   "hub/v2/protocol.mjs",
   "hub/v2/store.mjs",
   "hub/v2/core.mjs",
+  "hub/v2/outcome.mjs",
   "worker/auth.mjs",
   "worker/limits.mjs",
   "worker/notifications.mjs",

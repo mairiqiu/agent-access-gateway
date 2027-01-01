@@ -37,6 +37,7 @@ const paths = [
   "hub/v2/protocol.mjs",
   "hub/v2/store.mjs",
   "hub/v2/worker.mjs",
+  "hub/v2/outcome.mjs",
   "worker/auth.mjs",
   "worker/limits.mjs",
   "worker/notifications.mjs",
@@ -485,5 +486,239 @@ test("query pagination, lexical paths, secret-free bounded audit and production-
   assert.equal(
     approvalLinkV2(o, "/console", { kind: "request", id: "bad" }),
     null,
+  );
+});
+test("signed outcomes bind exact scopes and states; retries idempotent; contradictory results rejected; revoked device may attest stop only", async (t) => {
+  const f = await fixture();
+  t.after(() => f.mf.dispose());
+  const x = await trust(f),
+    dir = await resource(f, x, "directory"),
+    cmd = await resource(f, x, "command");
+  const sid = x.s.session_id,
+    p = await f.call("request", dir),
+    c = await f.call("request", cmd),
+    ackD = {
+      session_id: sid,
+      kind: "directory",
+      subject_id: p.request_id,
+      resource_id: dir.resource_id,
+      mode: "ro",
+    },
+    ackC = {
+      session_id: sid,
+      kind: "command",
+      subject_id: c.request_id,
+      resource_id: cmd.resource_id,
+      action: "fixture-stat",
+    };
+  assert.equal(
+    (await f.call("outcome", { ...ackD, result: "mounted" })).http,
+    409,
+  );
+  assert.equal(
+    (await f.call("outcome", { ...ackC, result: "completed" })).http,
+    409,
+  );
+  await f.js("requests/" + p.request_id + "/approve", {});
+  let mounted = await f.call("outcome", { ...ackD, result: "mounted" });
+  assert.equal(mounted.status, "recorded");
+  assert.equal(
+    (
+      await f.call("outcome", {
+        ...ackD,
+        resource_id: rand(),
+        result: "mounted",
+      })
+    ).http,
+    409,
+  );
+  assert.equal(
+    (await f.call("outcome", { ...ackD, mode: "rw", result: "mounted" })).http,
+    409,
+  );
+  await f.js("requests/" + c.request_id + "/approve", {});
+  await f.call("consume", { session_id: sid, request_id: c.request_id });
+  let cs = await Promise.all(
+    ["completed", "failed"].map((result) =>
+      f.call("outcome", { ...ackC, result }),
+    ),
+  );
+  assert.deepEqual(cs.map((r) => r.http).sort(), [200, 409]);
+  let first = cs.find((r) => r.http === 200);
+  const dup = await f.call("outcome", { ...ackC, result: first.result });
+  assert.equal(dup.recorded_at, first.recorded_at);
+  assert.equal(
+    (
+      await f.call("outcome", {
+        ...ackC,
+        result: first.result,
+        stdout: "secret",
+      })
+    ).http,
+    400,
+  );
+  await f.js("requests/" + p.request_id + "/revoke", {});
+  assert.equal(
+    (await f.js("requests")).items.find((r) => r.id === p.request_id)
+      .host_outcome,
+    "mounted",
+  );
+  assert.equal(
+    (await f.call("outcome", { ...ackD, result: "removed" })).status,
+    "recorded",
+  );
+  assert.equal(
+    (await f.call("outcome", { ...ackD, result: "mounted" })).http,
+    409,
+  );
+  const sess = {
+    session_id: sid,
+    kind: "session",
+    subject_id: sid,
+    result: "stopped",
+  };
+  assert.equal((await f.call("outcome", sess)).http, 409);
+  const other = key(),
+    otherId = (await (await f.pair(other)).json()).device_id;
+  await f.js("devices/" + otherId + "/approve", {});
+  await f.js("devices/" + x.dev + "/revoke", {});
+  assert.equal(
+    (await f.js("sessions")).items.find((r) => r.id === sid).host_outcome,
+    null,
+  );
+  assert.equal(
+    (await f.call("outcome", { ...sess, device_id: otherId }, other)).http,
+    409,
+  );
+  const stopped = await f.call("outcome", sess);
+  assert.equal(stopped.status, "recorded");
+  assert.equal(
+    (await f.call("outcome", sess)).recorded_at,
+    stopped.recorded_at,
+  );
+  assert.equal((await f.call("lease", { session_id: sid })).http, 403);
+  assert.equal(
+    (await f.js("sessions")).items.find((r) => r.id === sid).host_outcome,
+    "stopped",
+  );
+  const events = (await f.js("audit?limit=100")).items.filter(
+    (r) => r.kind === "host-report",
+  );
+  assert.equal(events.length, 4);
+  assert(
+    events.every(
+      (e) =>
+        e.device_id === x.dev && e.agent_id === x.agent && e.session_id === sid,
+    ),
+  );
+});
+test("D1 steady-state lease budget from workerd metadata, without relaxing signed nonce or extending privilege", async (t) => {
+  const f = await fixture();
+  t.after(() => f.mf.dispose());
+  const x = await trust(f),
+    { Hub } = await import("./core.mjs"),
+    { issuer } = await import("./protocol.mjs");
+  let cost = [];
+  async function record(sql, args) {
+    const r = await f.db
+      .prepare(sql)
+      .bind(...args)
+      .all();
+    cost.push([sql.split(" ")[0], r.meta.rows_read, r.meta.rows_written]);
+    return r;
+  }
+  const store = {
+    one: async (q, ...a) => (await record(q, a)).results[0] || null,
+    all: async (q, ...a) => (await record(q, a)).results,
+    run: async (q, ...a) => (await record(q, a)).meta.changes,
+  };
+  const h = new Hub(store, {
+    signer: await issuer(
+      f.hub.k.export({ format: "der", type: "pkcs8" }).toString("base64"),
+    ),
+  });
+  let nonce;
+  for (let i = 0; i < 2; i++) {
+    let q = f.pre("lease", { session_id: x.s.session_id });
+    cost = [];
+    nonce = q.inner.nonce;
+    assert.equal((await h.peer(q.path, q.wire, "meter-bucket")).status, 200);
+  }
+  const active = cost.reduce((sum, x) => sum + x[2], 0),
+    read = cost.reduce((sum, x) => sum + x[1], 0);
+  const cleanup = (
+    await f.db
+      .prepare("DELETE FROM nonces WHERE device_id=? AND nonce=?")
+      .bind(x.dev, nonce)
+      .run()
+  ).meta.rows_written;
+  t.diagnostic(
+    JSON.stringify({
+      steadyRowsWritten: active,
+      steadyRowsRead: read,
+      replayExpiryRowsWritten: cleanup,
+      normalRenewSeconds: 20,
+      rowsPerFullActiveDay: (active + cleanup) * 4320,
+    }),
+  );
+  assert(active >= 3 && active <= 10 && cleanup >= 1 && cleanup <= 4);
+});
+test("no implicit official Bark fallback and bounded session rows even for trusted host", async (t) => {
+  const f = await fixture({ BARK_DEVICE_KEY: "legacy-key-must-not-activate" });
+  t.after(() => f.mf.dispose());
+  const b = browser(f.fetch, o, f.sess);
+  const ns = await (await b("/admin/notifications")).json();
+  assert(!ns.channels.find((x) => x.provider === "bark").enabled);
+  const silent = await b("/admin/notifications", {
+    provider: "bark",
+    op: "save",
+    rev: 0,
+    enabled: true,
+    credentials: { key: "fixture-key-for-test" },
+  });
+  assert.equal(silent.status, 400);
+  const x = await trust(f);
+  for (let i = 1; i < 8; i++)
+    assert.equal(
+      (await f.call("session-open", { fingerprint: x.a.fp })).http,
+      200,
+    );
+  assert.equal(
+    (await f.call("session-open", { fingerprint: x.a.fp })).http,
+    403,
+  );
+  assert.equal(
+    (
+      await f.call("session-open", {
+        fingerprint: x.a.fp,
+        resume_session_id: x.s.session_id,
+      })
+    ).http,
+    200,
+  );
+});
+test("lease duration can shrink, replay+sliding quota are atomic, and quota never extends a prior lease", async (t) => {
+  const f = await fixture({ AAG_LEASE_SECONDS: "12" });
+  t.after(() => f.mf.dispose());
+  const x = await trust(f),
+    q = f.pre("lease", { session_id: x.s.session_id });
+  let r = await f.post(q.path, q.wire),
+    env = await r.json();
+  assert.equal(r.status, 200);
+  let v = JSON.parse(Buffer.from(env.payload, "base64url"));
+  assert(
+    v.lease_until <= Date.now() + 12000 && v.lease_until > Date.now() + 9000,
+  );
+  assert.equal((await f.post(q.path, q.wire)).status, 409);
+  await f.db.batch(
+    Array.from({ length: 240 }, () =>
+      f.db
+        .prepare("INSERT INTO nonces(device_id,nonce,expires_at) VALUES(?,?,?)")
+        .bind(x.dev, rand(), Date.now() + 65000),
+    ),
+  );
+  assert.equal(
+    (await f.call("lease", { session_id: x.s.session_id })).http,
+    429,
   );
 });
